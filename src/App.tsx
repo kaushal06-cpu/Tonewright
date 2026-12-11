@@ -27,6 +27,7 @@ import { ArrangementPanel } from './components/ArrangementPanel';
 import { BeatLabPanel } from './components/BeatLabPanel';
 import { ComposerKeyboardPanel, type RecordedTakeNote } from './components/ComposerKeyboardPanel';
 import { LibraryExportPanel } from './components/LibraryExportPanel';
+import { MediaStudioPanel } from './components/MediaStudioPanel';
 import { PianoRollPanel } from './components/PianoRollPanel';
 import { cloneSectionBlocks, SongSheetPanel } from './components/SongSheetPanel';
 import { StudioRackPanel, type EqState } from './components/StudioRackPanel';
@@ -42,6 +43,14 @@ import {
 } from './music/composer';
 import { buildMidi, decodeShareCode, encodeShareCode, encodeWav, makeZip } from './music/exportUtils';
 import {
+  formatDecodedNotesSummary,
+  prepareUploadedMedia,
+  renderVideoWithScoredAudio,
+  type PreparedMediaPayload,
+} from './music/mediaAnalyzer';
+import { formatNotesToString } from './music/noteParser';
+import {
+  applyMixModeToSpec,
   describeSpec,
   fillPatches,
   generateUnlimitedPrompt,
@@ -139,10 +148,13 @@ export default function App() {
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [clearedPrompt, setClearedPrompt] = useState<string | null>(null);
   const [useGemini, setUseGemini] = useState(true);
+  const [mixModern, setMixModern] = useState(false);
   const [sourceKind, setSourceKind] = useState<'ai' | 'local' | 'loaded'>('local');
 
   const [seed, setSeed] = useState('tw-studio-seed');
-  const [spec, setSpec] = useState<CompositionSpec>(() => parsePrompt(DEFAULT_PROMPT, { salt: 'studio' }));
+  const [spec, setSpec] = useState<CompositionSpec>(() =>
+    parsePrompt(DEFAULT_PROMPT, { salt: 'studio', mixModern: false })
+  );
   const [variants, setVariants] = useState<Record<string, number>>({ drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 });
   const [locks, setLocks] = useState<Partial<Record<TrackId, boolean>>>({});
   const [mix, setMix] = useState<Record<TrackId, TrackMixState>>(createDefaultMix);
@@ -154,7 +166,7 @@ export default function App() {
   const [manualNotes, setManualNotes] = useState<ManualNoteEdit[]>([]);
 
   const [song, setSong] = useState<GeneratedSong>(() =>
-    generateSong(parsePrompt(DEFAULT_PROMPT, { salt: 'studio' }), 'tw-studio-seed')
+    generateSong(parsePrompt(DEFAULT_PROMPT, { salt: 'studio', mixModern: false }), 'tw-studio-seed')
   );
 
   // UI Workspace State
@@ -190,6 +202,15 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
   const [sleepMinutes, setSleepMinutes] = useState(0);
 
+  // Media-to-Music Studio State (Audio/Video Song Decoder, Photo Scorer, Silent Video Frame Scorer)
+  const [uploadedMedia, setUploadedMedia] = useState<PreparedMediaPayload | null>(null);
+  const [analyzingMedia, setAnalyzingMedia] = useState(false);
+  const [analyzeMediaMsg, setAnalyzeMediaMsg] = useState('');
+  const [mediaSceneSummary, setMediaSceneSummary] = useState('');
+  const [mediaDetectedStyle, setMediaDetectedStyle] = useState('');
+  const [exportingScoredVideo, setExportingScoredVideo] = useState(false);
+  const [exportScoredVideoPct, setExportScoredVideoPct] = useState(0);
+
   const [library, setLibrary] = useState<LibraryEntry[]>(() => readLibrary());
   const [shareCodeInput, setShareCodeInput] = useState('');
   const [includeStems, setIncludeStems] = useState(false);
@@ -203,6 +224,8 @@ export default function App() {
   const sleepTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recentSurprisesRef = useRef<string[]>([]);
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const workspaceSectionRef = useRef<HTMLElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -377,6 +400,28 @@ export default function App() {
     return () => cancelAnimationFrame(raf);
   }, [followBeat, selBeatSec]);
 
+  // Sync uploaded video playback with studio transport
+  useEffect(() => {
+    const vid = videoPreviewRef.current;
+    if (!vid || uploadedMedia?.kind !== 'video') return;
+    if (playing) {
+      if (Number.isFinite(vid.duration) && vid.duration > 0) {
+        vid.currentTime = curTimeSec % vid.duration;
+      }
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+    // Intentionally trigger on play/pause state & uploaded media transitions
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, uploadedMedia]);
+
+  useEffect(() => {
+    return () => {
+      if (uploadedMedia?.previewUrl) URL.revokeObjectURL(uploadedMedia.previewUrl);
+    };
+  }, [uploadedMedia]);
+
   const handlePlayPause = useCallback(() => {
     if (Engine.playing) {
       Engine.pause(snapshotRef.current);
@@ -395,14 +440,261 @@ export default function App() {
     setCurAbsStep(0);
     setCurTimeSec(0);
     setCurBeatStep(null);
+    const vid = videoPreviewRef.current;
+    if (vid) {
+      vid.pause();
+      vid.currentTime = 0;
+    }
   }, []);
 
   const handleSeek = useCallback((step: number) => {
     Engine.seek(snapshotRef.current, step);
     playheadRef.current = step;
     const totalS = songDurationSeconds(song.bars, spec.bpm);
-    setCurTimeSec((step / Math.max(1, song.T)) * totalS);
+    const targetSec = (step / Math.max(1, song.T)) * totalS;
+    setCurTimeSec(targetSec);
+    const vid = videoPreviewRef.current;
+    if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+      vid.currentTime = targetSec % vid.duration;
+    }
   }, [song.bars, song.T, spec.bpm]);
+
+  const runMediaScoring = useCallback(
+    async (prepared: PreparedMediaPayload) => {
+      setAnalyzingMedia(true);
+      const isSilentVideo = prepared.kind === 'video' && !prepared.decodedAudio?.hasAudio;
+      setAnalyzeMediaMsg(
+        prepared.kind === 'image'
+          ? 'Scanning photo lighting, scenery, subjects, and mood...'
+          : isSilentVideo
+            ? 'No audio track detected — scanning video metadata and all keyframes deeply...'
+            : 'Extracting & cleaning audio signal to decode exact musical notes...'
+      );
+
+      try {
+        Engine.ensureContext();
+      } catch {
+        // audio unlocks on user gesture
+      }
+
+      const freshSeed = newSeed();
+      let basePrompt = `Musical composition inspired by ${prepared.fileName}`;
+      let baseSpec = parsePrompt(basePrompt, { salt: freshSeed, mixModern });
+
+      if (prepared.decodedAudio?.hasAudio && prepared.decodedAudio.notes.length > 0) {
+        const da = prepared.decodedAudio;
+        basePrompt = `Decoded musical arrangement from "${prepared.fileName}" at ${da.bpm} BPM in ${NOTE_NAMES[da.keyPc]} ${SCALE_LABEL[da.scale]} (${da.notes.length} exact decoded notes)`;
+        baseSpec = normalizeSpec({
+          ...baseSpec,
+          prompt: basePrompt,
+          title: prepared.fileName.replace(/\.[^.]+$/, '').slice(0, 42) || 'Decoded Track',
+          notes: `Exact note-by-note transcription (${da.notes.length} notes) extracted from uploaded ${prepared.kind}.`,
+          bpm: da.bpm,
+          keyPc: da.keyPc,
+          scale: da.scale,
+          bars: da.bars,
+          warmth: 0.14,
+          exactMelody: da.notes,
+          exactChords: da.exactChords,
+          patches: {
+            lead: 'piano',
+            chords: 'piano',
+            pad: 'strings',
+            arp: 'harp',
+            bass: 'upright',
+          },
+        });
+      } else if (prepared.visualDirection) {
+        const vd = prepared.visualDirection;
+        basePrompt = vd.promptText;
+        const vidDur = prepared.videoMetadata?.durationSec || 0;
+        const autoBars = vidDur > 0
+          ? clamp(Math.ceil(((vidDur * vd.bpm) / 60) / 4 / 4) * 4, 8, 64)
+          : spec.bars;
+        baseSpec = normalizeSpec({
+          ...parsePrompt(vd.promptText, { salt: freshSeed, mixModern }),
+          prompt: vd.promptText,
+          title: vd.title,
+          notes: vd.sceneSummary,
+          genre: vd.genre,
+          bpm: vd.bpm,
+          keyPc: vd.keyPc,
+          scale: vd.scale,
+          texture: vd.texture,
+          energy: vd.energy,
+          brightness: vd.brightness,
+          space: vd.space,
+          drums: vd.drums,
+          warmth: 0.16,
+          bars: autoBars,
+          patches: vd.patches,
+        });
+      }
+
+      let nextSpec = baseSpec;
+      let summaryText =
+        prepared.visualDirection?.sceneSummary ||
+        (prepared.decodedAudio?.hasAudio
+          ? `Decoded ${formatDecodedNotesSummary(prepared.decodedAudio)} cleanly from uploaded ${prepared.kind}.`
+          : basePrompt);
+      let detectedBadge =
+        prepared.kind === 'image'
+          ? 'Photo Scene Scan'
+          : isSilentVideo
+            ? 'Silent Video Frame Scan'
+            : 'Audio Note Decoder';
+
+      if (useGemini) {
+        try {
+          const dspSummary = prepared.decodedAudio?.hasAudio
+            ? `${formatDecodedNotesSummary(prepared.decodedAudio)}\nDecoded notes preview: ${prepared.decodedAudio.notationText.slice(0, 700)}`
+            : '';
+
+          const resp = await fetch('/api/analyze-media', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: prepared.kind,
+              fileName: prepared.fileName,
+              wavBase64: prepared.wavBase64,
+              audioMimeType: 'audio/wav',
+              imageBase64: prepared.imageBase64,
+              imageMimeType: prepared.imageMimeType,
+              frames: prepared.videoFrames?.map((f) => ({ mimeType: f.mimeType, base64: f.base64 })),
+              dspSummary,
+              visualStats: prepared.visualStats,
+              videoMetadata: prepared.videoMetadata,
+              bars: baseSpec.bars,
+            }),
+          });
+          const data = (await resp.json()) as {
+            plan?: (RawAIPlan & {
+              sceneSummary?: string;
+              detectedLanguageOrStyle?: string;
+              recommendedMixModern?: boolean;
+            }) | null;
+            warning?: string;
+            error?: string;
+          };
+          if (!resp.ok) {
+            throw new Error(data.error || `Server error (${resp.status})`);
+          }
+          if (data.plan) {
+            nextSpec = mergeAISpec(baseSpec, data.plan);
+            if (typeof data.plan.recommendedMixModern === 'boolean') {
+              setMixModern(data.plan.recommendedMixModern);
+            }
+            if (data.plan.sceneSummary) {
+              summaryText = data.plan.sceneSummary;
+              nextSpec = { ...nextSpec, notes: data.plan.sceneSummary, prompt: data.plan.sceneSummary };
+            }
+            if (data.plan.detectedLanguageOrStyle) {
+              detectedBadge = data.plan.detectedLanguageOrStyle;
+            }
+            setSourceKind('ai');
+          } else {
+            setSourceKind('local');
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Multimodal analyzer fallback used.';
+          setStatusMsg({
+            text: `Media AI detail unavailable (${msg}); generated directly from signal & visual scan.`,
+            isErr: false,
+          });
+          setSourceKind('local');
+        }
+      } else {
+        setSourceKind('local');
+      }
+
+      setPrompt(summaryText);
+      setMediaSceneSummary(summaryText);
+      setMediaDetectedStyle(detectedBadge);
+
+      const activeMelody = nextSpec.exactMelody?.length
+        ? nextSpec.exactMelody
+        : prepared.decodedAudio?.notes || [];
+      if (activeMelody.length > 0) {
+        const formatted = formatNotesToString(activeMelody, 2);
+        if (formatted) setPastedNotesText(formatted);
+      }
+
+      const freshVariants = { drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 };
+      setSeed(freshSeed);
+      setSpec(nextSpec);
+      setVariants(freshVariants);
+      setDrumEdits({});
+      setManualNotes([]);
+      setSelBeatSec(0);
+
+      const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
+      const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
+      Engine.play(nextSnap, 0);
+      setPlaying(true);
+      setAnalyzingMedia(false);
+      setAnalyzeMediaMsg('');
+      showToast(
+        activeMelody.length > 0
+          ? `Decoded ${activeMelody.length} notes & arranged "${nextSpec.title}"`
+          : `Scored "${nextSpec.title}" from ${prepared.kind}`
+      );
+    },
+    [useGemini, mixModern, spec.bars, mix, master, texLevel, eq, regenerateSong, showToast]
+  );
+
+  const handleUploadMediaFile = useCallback(
+    async (file: File) => {
+      if (analyzingMedia) return;
+      setAnalyzingMedia(true);
+      setAnalyzeMediaMsg(`Inspecting "${file.name}"...`);
+      try {
+        const prepared = await prepareUploadedMedia(file);
+        setUploadedMedia((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return prepared;
+        });
+        await runMediaScoring(prepared);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Could not inspect uploaded file.';
+        setStatusMsg({ text: message, isErr: true });
+        showToast(message);
+        setAnalyzingMedia(false);
+        setAnalyzeMediaMsg('');
+      }
+    },
+    [analyzingMedia, runMediaScoring, showToast]
+  );
+
+  const handleExportScoredVideo = useCallback(async () => {
+    if (!uploadedMedia || uploadedMedia.kind !== 'video' || exportingScoredVideo) return;
+    setExportingScoredVideo(true);
+    setExportScoredVideoPct(2);
+    showToast('Rendering studio music into your video...');
+    try {
+      const audioBuf = await renderSongOffline(snapshotRef.current, {});
+      const { blob, extension } = await renderVideoWithScoredAudio(
+        uploadedMedia.previewUrl,
+        audioBuf,
+        (pct) => setExportScoredVideoPct(pct)
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug(spec.title || 'scored-video')}.${extension}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`Downloaded ${a.download}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to embed music into video.';
+      showToast(msg);
+      setStatusMsg({ text: msg, isErr: true });
+    } finally {
+      setExportingScoredVideo(false);
+      setExportScoredVideoPct(0);
+    }
+  }, [uploadedMedia, exportingScoredVideo, spec.title, showToast]);
 
   const handleCompose = useCallback(
     async (overridePrompt?: string) => {
@@ -428,7 +720,7 @@ export default function App() {
       }
 
       const freshSeed = newSeed();
-      let nextSpec = parsePrompt(text, { salt: freshSeed });
+      let nextSpec = parsePrompt(text, { salt: freshSeed, mixModern });
       if (!nextSpec.customSections?.length) {
         nextSpec.bars = spec.bars;
       }
@@ -439,7 +731,7 @@ export default function App() {
           const resp = await fetch('/api/compose-plan', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: text, bars: spec.bars }),
+            body: JSON.stringify({ prompt: text, bars: spec.bars, mixModern }),
           });
           const data = (await resp.json()) as {
             plan?: RawAIPlan | null;
@@ -488,7 +780,7 @@ export default function App() {
       setPlaying(true);
       setComposing(false);
     },
-    [prompt, useGemini, spec.bars, mix, master, texLevel, eq, regenerateSong]
+    [prompt, useGemini, mixModern, spec.bars, mix, master, texLevel, eq, regenerateSong]
   );
 
   const handleSurpriseMe = useCallback(async () => {
@@ -606,6 +898,21 @@ export default function App() {
       const built = regenerateSong(nextSpec, seed, variants, drumEdits, manualNotes);
       setSelBeatSec((s) => clamp(s, 0, Math.max(0, built.sections.length - 1)));
     }
+  };
+
+  const handleToggleMixModern = (nextModern: boolean) => {
+    if (nextModern === mixModern) return;
+    pushHistory();
+    setMixModern(nextModern);
+    const nextSpec = applyMixModeToSpec({ ...spec, mixModern: nextModern }, nextModern);
+    setSpec(nextSpec);
+    const built = regenerateSong(nextSpec, seed, variants, drumEdits, manualNotes);
+    setSelBeatSec((s) => clamp(s, 0, Math.max(0, built.sections.length - 1)));
+    showToast(
+      nextModern
+        ? 'Mix Modern: layered studio backing enabled'
+        : 'Original Only: pure cultural & acoustic instruments'
+    );
   };
 
   const handleChangeGenre = (genre: GenreId) => {
@@ -1115,7 +1422,7 @@ export default function App() {
         handlePlayPause();
       } else if (e.key === 'k' || e.key === 'K') {
         setKeyboardOpen((prev) => !prev);
-      } else if (e.key === 'l' || e.key === 'L') {
+      } else if (!keyboardOpen && (e.key === 'l' || e.key === 'L')) {
         setLoop((prev) => !prev);
       } else if (!keyboardOpen && (e.key === 'r' || e.key === 'R')) {
         handleVariation();
@@ -1384,6 +1691,41 @@ export default function App() {
                 />
                 <span>Include Drums</span>
               </label>
+
+              <div
+                role="group"
+                aria-label="Arrangement style mode"
+                className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)]"
+              >
+                <button
+                  type="button"
+                  data-testid="mode-original-btn"
+                  aria-pressed={!mixModern}
+                  onClick={() => handleToggleMixModern(false)}
+                  title="Keep cultural, devotional, and acoustic prompts pure without unrequested Western synths"
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    !mixModern
+                      ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                      : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
+                  }`}
+                >
+                  Original Only
+                </button>
+                <button
+                  type="button"
+                  data-testid="mode-modern-btn"
+                  aria-pressed={mixModern}
+                  onClick={() => handleToggleMixModern(true)}
+                  title="Blend traditional instruments with studio chords, bass, and modern groove backing"
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    mixModern
+                      ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                      : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
+                  }`}
+                >
+                  Mix Modern
+                </button>
+              </div>
             </div>
 
             <button
@@ -1397,6 +1739,36 @@ export default function App() {
               {composing ? 'Composing...' : 'Compose'}
             </button>
           </div>
+
+          <MediaStudioPanel
+            media={uploadedMedia}
+            analyzing={analyzingMedia}
+            analyzeMessage={analyzeMediaMsg}
+            sceneSummary={mediaSceneSummary}
+            detectedStyle={mediaDetectedStyle}
+            decodedNotesCount={spec.exactMelody?.length || uploadedMedia?.decodedAudio?.notes.length || 0}
+            decodedNotationPreview={pastedNotesText}
+            exportingVideo={exportingScoredVideo}
+            exportVideoPct={exportScoredVideoPct}
+            videoElRef={videoPreviewRef}
+            onUploadFile={(file) => void handleUploadMediaFile(file)}
+            onReanalyzeMedia={() => {
+              if (uploadedMedia) void runMediaScoring(uploadedMedia);
+            }}
+            onOpenNotesInKeys={() => {
+              setKeyboardOpen(true);
+              workspaceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            onExportScoredVideo={() => void handleExportScoredVideo()}
+            onClearMedia={() => {
+              setUploadedMedia((prev) => {
+                if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                return null;
+              });
+              setMediaSceneSummary('');
+              setMediaDetectedStyle('');
+            }}
+          />
 
           {statusMsg.text && (
             <p
@@ -1674,6 +2046,7 @@ export default function App() {
 
         {/* Multi-Tab Interactive Sequencer & Editing Workspace */}
         <section
+          ref={workspaceSectionRef}
           id="workspace-section"
           aria-label="DAW Workspace"
           className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-5 md:p-6 space-y-4"
@@ -1732,6 +2105,7 @@ export default function App() {
             <ComposerKeyboardPanel
               spec={spec}
               activeTrack={pianoRollTrack}
+              eq={eq}
               playing={playing}
               getCurrentStep={() => Engine.getPosition(snapshotRef.current)}
               totalSteps={song.T}
@@ -1746,11 +2120,11 @@ export default function App() {
               }
               onStopLiveNote={(keyId, sustainPedal) => Engine.stopLiveNote(keyId, sustainPedal)}
               onReleaseSustain={() => Engine.releaseSustainedNotes()}
-              onAuditionNote={(trackOrPiano, midi, durSteps, vel) => {
+              onAuditionNote={(target, midi, durSteps, vel) => {
                 const patch =
-                  trackOrPiano === 'piano'
-                    ? 'piano'
-                    : spec.patches[trackOrPiano] || STYLES[spec.genre][trackOrPiano].patch[0];
+                  target === 'lead' || target === 'chords' || target === 'arp' || target === 'bass'
+                    ? spec.patches[target] || STYLES[spec.genre][target].patch[0]
+                    : target;
                 Engine.previewNote(snapshotRef.current, patch, midi, durSteps, vel);
               }}
               onAuditionChord={(patchOverride, midis, durSteps, vel) => {
@@ -1933,7 +2307,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
+          className="pointer-events-none fixed bottom-4 right-4 max-w-[calc(100vw-2rem)] z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
         >
           {toastMsg}
         </div>

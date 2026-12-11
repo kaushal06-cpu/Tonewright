@@ -67,18 +67,51 @@ const VALID_TEXTURES = ['none', 'vinyl', 'rain', 'wind', 'ocean'];
 
 const VALID_KITS = [
   '', 'lofi', 'dusty', 'electro', 'retro', '808', 'chip', 'jazz', 'cinema', 'taiko',
-  'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
+  'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'nagara', 'duff',
+  'ghatam', 'kanjira', 'manjira', 'khartal',
+  'djembe', 'darbuka', 'latin', 'gamelan', 'timpani',
 ];
 
-const BASS_PATCHES = ['sub808', 'pluckbass', 'reese', 'upright', 'chipbass', 'acid', 'sinebass', 'piano', 'rudraveena', 'fretless'];
-const CHORDS_PATCHES = ['epiano', 'piano', 'organ', 'pluck', 'supersaw', 'strings', 'brass', 'chip', 'harmonium', 'swarmandal', 'santoor', 'sitar', 'veena', 'sarod', 'mandolin', 'nylon'];
-const PAD_PATCHES = ['warmpad', 'glasspad', 'choir', 'strings', 'harmonium', 'shrutibox', 'sarangi', 'dilruba', 'violin'];
-const ARP_PATCHES = ['pluck', 'bell', 'harp', 'chip', 'saw', 'tanpura', 'jaltarang', 'morsing', 'santoor', 'sitar', 'swarmandal', 'mandolin', 'veena', 'kalimba'];
+const BASS_PATCHES = [
+  'sub808', 'pluckbass', 'reese', 'upright', 'fretless', 'chipbass', 'acid',
+  'sinebass', 'piano', 'rudraveena', 'surbahar', 'cello', 'didgeridoo', 'tuba',
+  'bassguitar', 'pakhawaj', 'tabla',
+];
+const CHORDS_PATCHES = [
+  'epiano', 'piano', 'nylon', 'acousticguitar', 'electricguitar', 'ukulele', 'banjo',
+  'harpsichord', 'organ', 'pipeorgan', 'accordion', 'strings', 'brass', 'frenchhorn', 'pluck',
+  'supersaw', 'chip', 'harmonium', 'swarmandal', 'santoor', 'sitar', 'veena', 'sarod',
+  'mandolin', 'oud', 'kora', 'guzheng', 'folkpluck', 'marimba', 'vibraphone', 'handpan',
+  'clarinet', 'pungi', 'clavinet', 'celesta', 'melodica', 'mellotron', 'charango', 'saz',
+  'cimbalom', 'qanun',
+];
+const PAD_PATCHES = [
+  'warmpad', 'choir', 'glasspad', 'strings', 'cello', 'frenchhorn', 'pipeorgan', 'accordion',
+  'harmonium', 'shrutibox', 'sarangi', 'dilruba', 'ravanahatha', 'violin', 'erhu',
+  'singingbowl', 'bagpipes', 'mellotron', 'glassharmonica',
+];
+const ARP_PATCHES = [
+  'kalimba', 'harp', 'bell', 'pluck', 'nylon', 'acousticguitar', 'electricguitar', 'ukulele',
+  'banjo', 'harpsichord', 'saw', 'chip', 'tanpura', 'jaltarang', 'morsing', 'ghanta', 'santoor',
+  'sitar', 'surbahar', 'swarmandal', 'mandolin', 'veena', 'kora', 'guzheng', 'pipa', 'oud',
+  'folkpluck', 'bulbul', 'marimba', 'vibraphone', 'xylophone', 'glockenspiel', 'celesta',
+  'toypiano', 'tubularbells', 'handpan', 'singingbowl', 'clavinet', 'charango', 'balalaika',
+  'saz', 'cimbalom', 'qanun', 'tabla', 'mridangam', 'dholak', 'dhol', 'damru', 'nagara',
+  'duff', 'ghatam', 'kanjira', 'manjira', 'khartal', 'djembe', 'darbuka', 'conga', 'gamelan',
+  'timpani', 'taiko', 'berimbau',
+];
 const LEAD_PATCHES = [
-  'epiano', 'flute', 'brass', 'sawlead', 'squarelead', 'bell', 'chip', 'pluck',
-  'acid', 'strings', 'piano', 'supersaw', 'vocalhum', 'sax',
-  'sitar', 'sarod', 'veena', 'santoor', 'bansuri', 'shehnai', 'nadaswaram',
-  'sarangi', 'dilruba', 'violin', 'harmonium', 'mandolin', 'jaltarang', 'swarmandal',
+  'vocalhum', 'epiano', 'sax', 'brass', 'trumpet', 'trombone', 'tuba', 'frenchhorn', 'flute',
+  'piccolo', 'panflute', 'recorder', 'ocarina', 'clarinet', 'oboe', 'bassoon', 'duduk',
+  'sheng', 'harmonica', 'melodica', 'bell', 'piano', 'harpsichord', 'pipeorgan', 'accordion',
+  'bagpipes', 'didgeridoo', 'pluck', 'sawlead', 'squarelead', 'theremin', 'keytar', 'clavinet',
+  'mellotron', 'strings', 'violin', 'cello', 'erhu', 'supersaw', 'acid', 'chip', 'nylon',
+  'acousticguitar', 'electricguitar', 'pedalsteel', 'banjo', 'ukulele', 'oud', 'kora', 'guzheng',
+  'pipa', 'folkpluck', 'bulbul', 'marimba', 'vibraphone', 'xylophone', 'glockenspiel', 'celesta',
+  'glassharmonica', 'tubularbells', 'handpan', 'singingbowl', 'sitar', 'surbahar', 'sarod',
+  'veena', 'santoor', 'bansuri', 'shehnai', 'nadaswaram', 'pungi', 'shankh', 'sarangi',
+  'dilruba', 'ravanahatha', 'harmonium', 'mandolin', 'jaltarang', 'swarmandal', 'ghanta',
+  'tabla', 'mridangam', 'dholak', 'damru', 'gamelan', 'kazoo',
 ];
 
 const PHRASE_ITEM_SCHEMA = {
@@ -231,6 +264,40 @@ const COMPOSE_SCHEMA = {
   ],
 };
 
+const ANALYZE_MEDIA_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ...COMPOSE_SCHEMA.properties,
+    sceneSummary: {
+      type: Type.STRING,
+      description: 'Detailed plain-English summary of what you heard in the song/audio (including any language, melody, rhythm, rough-audio nuances) OR what you visually observed across the photo or video frames (subject, setting, lighting, story, pacing).',
+    },
+    detectedLanguageOrStyle: {
+      type: Type.STRING,
+      description: 'Detected song language/cultural tradition or visual aesthetic (e.g., "Hindi Devotional", "Japanese City Pop", "Mountain Sunset Photo", "Silent Action Video").',
+    },
+    recommendedMixModern: {
+      type: Type.BOOLEAN,
+      description: 'False for pure solo acoustic/classical/cultural recordings or serene nature scenes; true when modern drums/bass backing fits naturally.',
+    },
+  },
+  required: [
+    ...COMPOSE_SCHEMA.required,
+    'sceneSummary',
+    'detectedLanguageOrStyle',
+  ],
+};
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/webm', 'audio/mp4',
+]);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const MAX_MEDIA_BASE64_CHARS = 9_500_000;
+
+function isCleanBase64(s: unknown): s is string {
+  return typeof s === 'string' && s.length > 0 && s.length <= MAX_MEDIA_BASE64_CHARS && /^[A-Za-z0-9+/=]+$/.test(s);
+}
+
 const SURPRISE_REGIONS = [
   '1970s Tokyo jazz-funk', 'midnight London neo-soul', 'Mediterranean coastal acoustic',
   'North Indian evening classical', 'South Indian Carnatic chamber', 'Berlin minimal dub',
@@ -254,7 +321,7 @@ const SURPRISE_ARCS = [
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
@@ -264,6 +331,7 @@ async function startServer() {
     try {
       const prompt = String(req.body?.prompt ?? '').trim();
       const bars = Number(req.body?.bars) || 32;
+      const mixModern = Boolean(req.body?.mixModern);
       if (!prompt) {
         res.status(400).json({ error: 'Prompt text is required.' });
         return;
@@ -275,21 +343,23 @@ async function startServer() {
       }
 
       const ai = getAiClient();
+      const modeInstruction = mixModern
+        ? 'ARRANGEMENT MODE: MIX MODERN — Keep the user’s exact featured instrument(s)/scale/motif authentic, and blend tasteful modern studio drums, warm bass, and harmonic backing around it.'
+        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Strictly match ONLY the requested acoustic/cultural instruments and percussion. NEVER add unrequested synth bass, pop chords, electronic pads, or modern drum beats onto solo, meditation/relaxation, or cultural prompts (e.g., for "sitar for deep and mental relaxation" use sitar + gentle tanpura drone only and drums: false; for "shivji damru" use damru + optional subtle shrutibox/tanpura drone with bass/chords/lead muted via sectionOverrides).';
+
       const systemInstruction = `You are the Master Music Producer & Orchestrator for Tonewright, an interactive multi-track Web Audio studio.
 Your highest priority is 100% PROMPT FIDELITY—whatever song, theme, instrument, or atmosphere the user writes MUST be reproduced authentically and cleanly.
+${modeInstruction}
 
 Strict fidelity rules:
 1. RECOGNIZABLE / NAMED REAL SONGS, ANTHEMS, FOLK & CLASSICAL PIECES:
    - Whenever the prompt names a real recognizable piece (e.g., "Indian national anthem" / "Jana Gana Mana", "Vande Mataram", "Fur Elise", "Ode to Joy", "Happy Birthday", a famous anthem, hymn, nursery rhyme, or theme), you MUST transcribe its authentic real-world melody into \`exactMelody\` (step, scientific note like "C4"/"F#4", durSteps, vel across 8-16 bars, 16 steps/bar) and authentic bar harmony into \`exactChords\`!
    - Example for Indian National Anthem (Jana Gana Mana): key C, scale major, genre classical or cinematic, bpm ~88, lead: brass or strings or piano, chords: strings or piano, drums: subtle cinema orchestral roll (never a pop/EDM beat!), warmth <= 18, and write the exact melody notes starting C4 D4 E4 E4 E4 E4 E4 E4 E4 D4 E4 F4 ... E4 E4 E4 D4 D4 D4 B3 D4 C4 ... C4 G4 G4 G4 G4 G4 G4 G4 F4 G4 A4 ... etc.
-2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "damru", "damaru", "tabla solo", "solo piano", "flute"):
-   - If the user asks primarily for an instrument or drum like "damru" (Shiva hourglass drum), set \`kit: "damru"\`, \`drums: true\`, write an authentic rapid twisting pellet-rebound \`customDrumPattern\` (using kick=squeeze glide, snare=dha, clap=pellet double-tap, hat=pellet, perc=roll), and MUTE unrelated Western pop chords/bass/arp via \`sectionOverrides\` (set \`chords: false, bass: false, arp: false, lead: false\` across all sections unless requested; if devotional/Shiva context, allow subtle \`pad: "shrutibox"\`).
-   - Similarly handle \`dhol\`, \`tabla\`, \`mridangam\`, \`dholak\`, \`ghatam\`, \`kanjira\`, \`taiko\`, etc. faithfully!
-3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" -> drums: false across all sectionOverrides), and ambient texture ("rain", "vinyl", "ocean", "wind", or "clean" -> "none").
-4. INSTRUMENTS MAPPED DIRECTLY: Every instrument mentioned in the prompt MUST be assigned to lead/chords/pad/arp/bass AND kept enabled via sectionOverrides:
-   - Rhodes/Wurli -> chords: epiano; Piano -> chords: piano (or lead: piano); Nylon Guitar -> chords: nylon
-   - Sax -> lead: sax; Brass/Horns -> lead: brass; Strings/Cello -> pad: strings, chords: strings
-   - Indian classical -> hindustani (sitar/sarod/bansuri + tabla + tanpura arp) or carnatic (veena/violin + mridangam + tanpura arp), accurate raga scale.
+2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "damru", "shivji damru", "tabla solo", "solo violin", "sitar relaxation"):
+   - If the user asks for "damru" (Shiva hourglass drum), set \`kit: "damru"\`, \`drums: true\`, write an authentic rapid twisting pellet-rebound \`customDrumPattern\`, and mute unrelated chords/bass/lead via \`sectionOverrides\`.
+   - Handle all Indian drums (\`damru\`, \`tabla\`, \`pakhawaj\`, \`mridangam\`, \`dholak\`, \`dhol\`, \`nagara\`, \`duff\`, \`ghatam\`, \`kanjira\`, \`manjira\`, \`khartal\`) and global percussion (\`djembe\`, \`darbuka\`, \`latin\`, \`gamelan\`, \`timpani\`, \`taiko\`) faithfully!
+3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind", or "clean" -> "none").
+4. GLOBAL & INDIAN INSTRUMENTS MAPPED DIRECTLY: Assign every mentioned instrument directly to its matching acoustic patch (\`acousticguitar\`, \`electricguitar\`, \`nylon\`, \`ukulele\`, \`banjo\`, \`harpsichord\`, \`pipeorgan\`, \`accordion\`, \`oud\`, \`kora\`, \`guzheng\`, \`pipa\`, \`folkpluck\`, \`violin\`, \`cello\`, \`erhu\`, \`trumpet\`, \`frenchhorn\`, \`clarinet\`, \`oboe\`, \`panflute\`, \`bagpipes\`, \`didgeridoo\`, \`marimba\`, \`vibraphone\`, \`handpan\`, \`singingbowl\`, \`sitar\`, \`sarod\`, \`veena\`, \`rudraveena\`, \`santoor\`, \`swarmandal\`, \`tanpura\`, \`bansuri\`, \`shehnai\`, \`nadaswaram\`, \`pungi\`, \`shankh\`, \`sarangi\`, \`dilruba\`, \`harmonium\`, \`shrutibox\`, \`jaltarang\`, \`morsing\`, \`ghanta\`, \`mandolin\`).
 5. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 28—never muddy/distorted) and \`brightness\` between 60 and 86 so instruments sound crisp, pure, and acoustic.
 6. Song length target is ${bars} bars.`;
 
@@ -408,6 +478,130 @@ ${recent.map((r, i) => `${i + 1}. ${r}`).join('\n') || '(none)'}`,
       res.json({ prompt: invented, source: 'ai' });
     } catch {
       res.json({ prompt: generateUnlimitedPrompt(recent), source: 'studio' });
+    }
+  });
+
+  app.post('/api/analyze-media', async (req, res) => {
+    try {
+      const kind = String(req.body?.kind ?? '');
+      if (kind !== 'audio' && kind !== 'image' && kind !== 'video') {
+        res.status(400).json({ error: 'Invalid media kind. Must be audio, image, or video.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.json({ plan: null, fallback: true, warning: '' });
+        return;
+      }
+
+      const fileName = String(req.body?.fileName ?? '').slice(0, 180);
+      const dspSummary = req.body?.dspSummary ? String(req.body.dspSummary).slice(0, 2500) : '';
+      const visualStatsText = req.body?.visualStats ? JSON.stringify(req.body.visualStats).slice(0, 1500) : '';
+      const videoMetaText = req.body?.videoMetadata ? JSON.stringify(req.body.videoMetadata).slice(0, 1500) : '';
+      const targetBars = Math.max(8, Math.min(48, Number(req.body?.bars) || 16));
+
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+
+      if (req.body?.wavBase64) {
+        const audioMime = String(req.body?.audioMimeType || 'audio/wav').toLowerCase();
+        if (!ALLOWED_AUDIO_MIMES.has(audioMime) || !isCleanBase64(req.body.wavBase64)) {
+          res.status(400).json({ error: 'Invalid or oversized audio payload.' });
+          return;
+        }
+        parts.push({ inlineData: { mimeType: audioMime, data: req.body.wavBase64 } });
+      }
+
+      if (kind === 'image') {
+        const imgMime = String(req.body?.imageMimeType || 'image/jpeg').toLowerCase();
+        if (!ALLOWED_IMAGE_MIMES.has(imgMime) || !isCleanBase64(req.body?.imageBase64)) {
+          res.status(400).json({ error: 'Invalid or oversized image payload.' });
+          return;
+        }
+        parts.push({ inlineData: { mimeType: imgMime, data: req.body.imageBase64 } });
+      }
+
+      if (kind === 'video' && Array.isArray(req.body?.frames)) {
+        const frames = req.body.frames.slice(0, 8);
+        for (const f of frames) {
+          const fMime = String(f?.mimeType || 'image/jpeg').toLowerCase();
+          if (ALLOWED_IMAGE_MIMES.has(fMime) && isCleanBase64(f?.base64)) {
+            parts.push({ inlineData: { mimeType: fMime, data: f.base64 } });
+          }
+        }
+      }
+
+      if (!parts.length) {
+        res.status(400).json({ error: 'No valid media data was provided for analysis.' });
+        return;
+      }
+
+      let taskPrompt = '';
+      if (kind === 'audio' || (kind === 'video' && req.body?.wavBase64)) {
+        taskPrompt = `Analyze this uploaded ${kind === 'video' ? 'video song/audio track' : 'audio/song'} ("${fileName}").
+Even if the recording is rough, noisy, uneven, phone-mic recorded, humming, instrumental, or sung in ANY language (Hindi, Punjabi, Tamil, Arabic, Japanese, Korean, Spanish, English, etc.):
+1. Listen past noise/grit and extract the exact clean musical melody pitch-by-pitch into \`exactMelody\` (step 0..255 at 16 steps/bar, exact scientific note like C4/D#4/Bb3, durSteps, vel) and matching bar-by-bar harmony into \`exactChords\`.
+2. Identify the true key, scale/raga, tempo (bpm), genre, detected language or cultural tradition (\`detectedLanguageOrStyle\`), and choose the closest real acoustic/studio instruments from the allowed patch lists (\`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`).
+3. Keep \`warmth\` clean (<= 24) so the decoded notes play crisply without distortion.
+${dspSummary ? `\nClient DSP pitch/beat telemetry to cross-check & refine:\n${dspSummary}` : ''}
+${videoMetaText ? `\nVideo metadata & keyframes also attached:\n${videoMetaText}` : ''}`;
+      } else if (kind === 'image') {
+        taskPrompt = `Deeply scan and interpret this uploaded photo ("${fileName}") as a film composer:
+1. Read the entire image carefully: foreground subjects, background landscape/architecture, weather, time of day, lighting, cultural identity, colors, emotion, and the story the photo communicates.
+2. Describe what you see and feel in \`sceneSummary\` and \`detectedLanguageOrStyle\`.
+3. Compose an original, deeply fitting arrangement matching the exact nature of the image (genre, bpm, key, scale/raga, \`texture\` such as rain/ocean/wind/vinyl/none, authentic instruments, \`verseLeadPhrase\`, \`chorusLeadPhrase\`, and an expressive \`exactMelody\` + \`exactChords\` across ${targetBars} bars if a clear lyrical theme fits).
+${visualStatsText ? `\nMeasured image color/lighting profile:\n${visualStatsText}` : ''}`;
+      } else {
+        taskPrompt = `This uploaded video ("${fileName}") has NO audible soundtrack (silent video).
+Scan ALL chronological video frames attached plus its metadata:
+1. Understand the complete scenario, setting, background, lighting shifts, subject action, cultural context, and motion pace from start frame to climax to ending frame.
+2. Describe the visual story and why this music matches every moment in \`sceneSummary\` and \`detectedLanguageOrStyle\`.
+3. Compose a soundtrack timed cleanly to ${targetBars} bars covering the video's mood arc (use \`sectionOverrides\` to mirror calm intro vs active peak vs outro), selecting the exact tempo (bpm), key, scale, ambient \`texture\`, authentic instruments, \`verseLeadPhrase\`, and \`chorusLeadPhrase\`.
+${videoMetaText ? `\nVideo metadata:\n${videoMetaText}` : ''}
+${visualStatsText ? `\nVisual motion & palette telemetry:\n${visualStatsText}` : ''}`;
+      }
+
+      parts.push({ text: taskPrompt });
+
+      const ai = getAiClient();
+      const response = await withGeminiRetry((attempt) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            systemInstruction: `You are Tonewright's Master Audio Decoder & Visual Film Composer.
+Return strict JSON adhering to the schema. Ensure every patch ID matches the schema allowlists, keep warmth <= 26 for pristine clarity, and produce deeply faithful musical results.`,
+            responseMimeType: 'application/json',
+            responseSchema: ANALYZE_MEDIA_SCHEMA,
+            thinkingConfig: {
+              thinkingLevel: attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+            },
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        res.json({ plan: null, fallback: true, warning: 'AI analyzer returned empty output; using studio signal analysis.' });
+        return;
+      }
+
+      const plan = JSON.parse(rawText);
+      res.json({ plan, model: 'gemini-4-hydrogen' });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Media analysis failed.';
+      if (/API_KEY|GEMINI_API_KEY|401|403/i.test(message)) {
+        res.status(401).json({ error: message });
+        return;
+      }
+      if (isTransientAiError(err)) {
+        res.json({
+          plan: null,
+          fallback: true,
+          warning: 'AI analyzer busy; composed directly from signal & visual analysis.',
+        });
+        return;
+      }
+      res.status(500).json({ error: message });
     }
   });
 

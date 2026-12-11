@@ -416,3 +416,59 @@ export async function renderSongOffline(
 
   return await off.startRendering();
 }
+
+export interface SoloOfflineRenderNote {
+  step: number;
+  midi: number;
+  durSteps: number;
+  vel: number;
+}
+
+export async function renderSoloNotesOffline(opts: {
+  notes: SoloOfflineRenderNote[];
+  patchName: string;
+  bpm: number;
+  eq?: { bass: number; mid: number; treble: number };
+}): Promise<AudioBuffer> {
+  const { notes, patchName, bpm, eq = { bass: 1, mid: 0, treble: 1 } } = opts;
+  const sr = 44100;
+  const stepSec = 60 / (clamp(bpm, 40, 210) * 4);
+  const maxStepEnd = notes.reduce((m, n) => Math.max(m, n.step + n.durSteps), 4);
+  const totalSec = maxStepEnd * stepSec + 2.4;
+  const off = new OfflineAudioContext(2, Math.ceil(totalSec * sr), sr);
+  const graph = createMasterGraph(off, false);
+
+  const soloSpec = {
+    bpm,
+    space: 0.34,
+    echo: 0.16,
+    warmth: 0.25,
+    width: 0.55,
+    brightness: 0.65,
+    texture: 'none',
+  } as CompositionSpec;
+
+  const soloMix: Record<TrackId, TrackMixState> = {
+    drums: { vol: 0, pan: 0, mute: true, solo: false },
+    bass: { vol: 0, pan: 0, mute: true, solo: false },
+    chords: { vol: 0, pan: 0, mute: true, solo: false },
+    pad: { vol: 0, pan: 0, mute: true, solo: false },
+    arp: { vol: 0, pan: 0, mute: true, solo: false },
+    lead: { vol: 0.92, pan: 0, mute: false, solo: false },
+    fx: { vol: 0, pan: 0, mute: true, solo: false },
+  };
+
+  graph.update({ spec: soloSpec, mix: soloMix, master: 0.9, texLevel: 0, eq });
+  const dst = graph.tracks.lead;
+  const minStep = notes.reduce((m, n) => Math.min(m, n.step), Infinity);
+  const offsetSteps = Number.isFinite(minStep) ? minStep : 0;
+
+  for (const n of notes) {
+    const tPlay = 0.04 + Math.max(0, n.step - offsetSteps) * stepSec;
+    const durSec = Math.max(0.14, n.durSteps * stepSec);
+    playPatch(patchName, off, dst, mtof(n.midi), tPlay, durSec, clamp(n.vel, 0.2, 0.92));
+  }
+
+  return await off.startRendering();
+}
+

@@ -45,8 +45,7 @@ function parseDurationToken(durStr: string | undefined, defaultSteps: number): n
 function parseSingleTokenToMidi(
   token: string,
   defaultOctave: number,
-  keyPc: number,
-  prevMidi: number | null
+  keyPc: number
 ): number | null {
   const clean = token.trim();
   if (!clean) return null;
@@ -58,28 +57,10 @@ function parseSingleTokenToMidi(
   }
 
   // Standard Western note with optional octave: C4, F#4, Bb3, E, G#
+  // Bare letters without an octave digit stay anchored cleanly in defaultOctave (middle C4..B4)
   const m = clean.match(/^([A-Ga-g])([#♯b♭]?)(-?\d)?$/);
   if (m) {
-    if (m[3] !== undefined) {
-      return parseNoteNameToMidi(clean, defaultOctave);
-    }
-    const baseMidi = parseNoteNameToMidi(clean, defaultOctave);
-    if (baseMidi === null) return null;
-    if (prevMidi === null) return baseMidi;
-    // Choose nearest octave to previous note for smooth melodic continuity when octave omitted
-    const pc = mod12(baseMidi);
-    const candidates = [baseMidi - 12, baseMidi, baseMidi + 12].filter((x) => x >= 36 && x <= 96);
-    let best = baseMidi;
-    let bestDist = Infinity;
-    for (const c of candidates) {
-      if (mod12(c) !== pc) continue;
-      const dist = Math.abs(c - prevMidi);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = c;
-      }
-    }
-    return best;
+    return parseNoteNameToMidi(clean, defaultOctave);
   }
 
   // Indian Sargam notation (Sa, Re, Ga, Ma, Pa, Dha, Ni or S R G M P D N with optional ' / . octave marks)
@@ -131,7 +112,6 @@ export function parsePastedNotes(
   const rawTokens = normalized.split(/\s+/).filter(Boolean);
   const events: ParsedPianoEvent[] = [];
   let cursor = 0;
-  let prevMidi: number | null = null;
 
   for (const tok of rawTokens) {
     // Check rest: "-", "_", ".", "R", "rest"
@@ -156,7 +136,7 @@ export function parsePastedNotes(
     const midis: number[] = [];
 
     for (const part of parts) {
-      const m = parseSingleTokenToMidi(part, defaultOctave, keyPc, prevMidi);
+      const m = parseSingleTokenToMidi(part, defaultOctave, keyPc);
       if (m !== null && !midis.includes(m)) {
         midis.push(m);
       }
@@ -164,7 +144,6 @@ export function parsePastedNotes(
 
     if (midis.length > 0) {
       midis.sort((a, b) => a - b);
-      prevMidi = midis[midis.length - 1];
       const label =
         midis.length === 1
           ? midiToName(midis[0])

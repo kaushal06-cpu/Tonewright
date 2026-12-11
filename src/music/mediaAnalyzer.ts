@@ -1,0 +1,1259 @@
+import { formatNotesToString } from './noteParser';
+import { clamp, midiToName, mod12, NOTE_NAMES } from './theory';
+import type { ExactChordBar, ExactNoteEvent, GenreId, ScaleId, TextureId } from '../types/music';
+
+export interface DecodedAudioNotesResult {
+  hasAudio: boolean;
+  rmsLevel: number;
+  durationSec: number;
+  bpm: number;
+  keyPc: number;
+  scale: ScaleId;
+  notes: ExactNoteEvent[];
+  exactChords: ExactChordBar[];
+  bars: number;
+  notationText: string;
+}
+
+export interface VisualFrameStats {
+  avgLuminance: number; // 0..1
+  contrast: number; // 0..1
+  warmRatio: number; // 0..1
+  coolRatio: number; // 0..1
+  greenRatio: number; // 0..1
+  saturation: number; // 0..1
+  edgeEnergy: number; // 0..1
+  motionScore: number; // 0..1 (0 for single photo)
+  dominantHex: string;
+  aspectRatio: number;
+  width: number;
+  height: number;
+  durationSec?: number;
+}
+
+export interface VisualMusicDirection {
+  title: string;
+  genre: GenreId;
+  bpm: number;
+  keyPc: number;
+  scale: ScaleId;
+  texture: TextureId;
+  energy: number;
+  brightness: number;
+  space: number;
+  drums: boolean;
+  patches: {
+    lead: string;
+    chords: string;
+    pad: string;
+    arp: string;
+    bass: string;
+  };
+  sceneSummary: string;
+  promptText: string;
+}
+
+export interface ExtractedVideoMetadata {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  aspectLabel: 'landscape' | 'portrait' | 'square';
+  hasAudio: boolean;
+  audioRms: number;
+  frameCount: number;
+  motionScore: number;
+}
+
+export interface PreparedMediaPayload {
+  kind: 'audio' | 'image' | 'video';
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl: string;
+  decodedAudio?: DecodedAudioNotesResult;
+  wavBase64?: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  videoFrames?: { timeSec: number; base64: string; mimeType: string; previewDataUrl: string }[];
+  videoMetadata?: ExtractedVideoMetadata;
+  visualStats?: VisualFrameStats;
+  visualDirection?: VisualMusicDirection;
+}
+
+// Krumhansl-Schmuckler pitch-class profiles
+const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+function pearsonCorrelation(a: number[], b: number[]): number {
+  let ma = 0;
+  let mb = 0;
+  for (let i = 0; i < 12; i++) {
+    ma += a[i];
+    mb += b[i];
+  }
+  ma /= 12;
+  mb /= 12;
+  let num = 0;
+  let da = 0;
+  let db = 0;
+  for (let i = 0; i < 12; i++) {
+    const xa = a[i] - ma;
+    const xb = b[i] - mb;
+    num += xa * xb;
+    da += xa * xa;
+    db += xb * xb;
+  }
+  const den = Math.sqrt(da * db);
+  return den > 1e-9 ? num / den : 0;
+}
+
+function estimateKeyAndScale(notes: { midi: number; durSteps: number; vel: number }[]): {
+  keyPc: number;
+  scale: ScaleId;
+} {
+  if (!notes.length) return { keyPc: 0, scale: 'major' };
+  const hist = new Array(12).fill(0);
+  for (const n of notes) {
+    hist[mod12(n.midi)] += Math.max(1, n.durSteps) * clamp(n.vel, 0.2, 1);
+  }
+  let bestScore = -Infinity;
+  let bestKey = 0;
+  let bestScale: ScaleId = 'major';
+
+  for (let pc = 0; pc < 12; pc++) {
+    const rot = new Array(12).fill(0);
+    for (let i = 0; i < 12; i++) rot[i] = hist[(pc + i) % 12];
+    const maj = pearsonCorrelation(rot, MAJOR_PROFILE);
+    if (maj > bestScore) {
+      bestScore = maj;
+      bestKey = pc;
+      bestScale = 'major';
+    }
+    const min = pearsonCorrelation(rot, MINOR_PROFILE);
+    if (min > bestScore) {
+      bestScore = min;
+      bestKey = pc;
+      bestScale = 'minor';
+    }
+  }
+
+  // Refine modal or Bhairav cues if strong flat-2 / raised-7 or flat-7 profile appears
+  const rotBest = new Array(12).fill(0);
+  for (let i = 0; i < 12; i++) rotBest[i] = hist[(bestKey + i) % 12];
+  if (bestScale === 'minor' && rotBest[9] > rotBest[8] * 1.35 && rotBest[10] > 0.1) {
+    bestScale = 'dorian';
+  } else if (bestScale === 'minor' && rotBest[1] > rotBest[2] * 1.4 && rotBest[4] > rotBest[3] * 1.3) {
+    bestScale = 'bhairav';
+  } else if (bestScale === 'minor' && rotBest[1] > rotBest[2] * 1.35) {
+    bestScale = 'phrygian';
+  } else if (bestScale === 'major' && rotBest[10] > rotBest[11] * 1.35) {
+    bestScale = 'mixolydian';
+  }
+
+  return { keyPc: bestKey, scale: bestScale };
+}
+
+/**
+ * Cleans and pre-conditions raw, rough, uneven, or noisy audio samples:
+ * - DC removal + 75 Hz high-pass filter to remove rumble/wind/handling thumps
+ * - Adaptive 20ms frame RMS normalization (soft compressor) so quiet passages stay clear
+ */
+function preconditionSamples(input: Float32Array, sampleRate: number): {
+  cleaned: Float32Array;
+  rms: number;
+} {
+  const len = input.length;
+  const out = new Float32Array(len);
+  if (!len) return { cleaned: out, rms: 0 };
+
+  // Cascaded 2-stage 1-pole high-pass at ~80 Hz + DC initialization to remove rumble & thumps without startup spike
+  const rc = 1 / (2 * Math.PI * 80);
+  const dt = 1 / Math.max(8000, sampleRate);
+  const alpha = rc / (rc + dt);
+
+  let prevIn1 = input[0];
+  let prevOut1 = 0;
+  for (let i = 0; i < len; i++) {
+    const x = input[i];
+    const y = alpha * (prevOut1 + x - prevIn1);
+    prevIn1 = x;
+    prevOut1 = y;
+    out[i] = y;
+  }
+
+  let prevIn2 = out[0];
+  let prevOut2 = 0;
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const x = out[i];
+    const y = alpha * (prevOut2 + x - prevIn2);
+    prevIn2 = x;
+    prevOut2 = y;
+    out[i] = y;
+    sumSq += y * y;
+  }
+  const overallRms = Math.sqrt(sumSq / len);
+  if (overallRms < 0.0018) {
+    return { cleaned: out, rms: overallRms };
+  }
+
+  // Smooth local envelope AGC (200ms window) to stabilize uneven recording dynamics even for soft notes
+  const winHalf = Math.max(128, Math.floor(sampleRate * 0.1));
+  const step = Math.max(64, Math.floor(sampleRate * 0.02));
+  const frameGains: number[] = [];
+  for (let i = 0; i < len; i += step) {
+    let s = 0;
+    let c = 0;
+    const end = Math.min(len, i + winHalf);
+    for (let j = Math.max(0, i - winHalf); j < end; j += 4) {
+      const v = out[j];
+      s += v * v;
+      c++;
+    }
+    const localRms = Math.sqrt(s / Math.max(1, c));
+    const minSignal = Math.max(0.004, overallRms * 0.05);
+    const targetGain = localRms > minSignal ? clamp(0.24 / Math.max(0.012, localRms), 0.35, 8.0) : 0.6;
+    frameGains.push(targetGain);
+  }
+
+  for (let i = 0; i < len; i++) {
+    const fIdx = Math.min(frameGains.length - 1, Math.floor(i / step));
+    const g = frameGains[fIdx];
+    out[i] = Math.tanh(out[i] * g * 0.9);
+  }
+  return { cleaned: out, rms: overallRms };
+}
+
+/**
+ * YIN fundamental frequency estimator over a slice starting at `offset`
+ */
+function yinPitchEstimate(
+  samples: Float32Array,
+  offset: number,
+  winSize: number,
+  sampleRate: number,
+  minHz = 65,
+  maxHz = 1320
+): { freq: number; clarity: number } | null {
+  const half = Math.floor(winSize / 2);
+  if (offset + winSize >= samples.length) return null;
+
+  const minTau = Math.max(8, Math.floor(sampleRate / maxHz));
+  const maxTau = Math.min(half - 2, Math.floor(sampleRate / minHz));
+  if (maxTau <= minTau + 2) return null;
+
+  const diff = new Float32Array(maxTau + 1);
+  // Check frame energy first
+  let energy = 0;
+  for (let i = 0; i < half; i++) {
+    const v = samples[offset + i];
+    energy += v * v;
+  }
+  const rms = Math.sqrt(energy / half);
+  if (rms < 0.014) return null;
+
+  for (let tau = minTau; tau <= maxTau; tau++) {
+    let sum = 0;
+    for (let i = 0; i < half; i++) {
+      const d = samples[offset + i] - samples[offset + i + tau];
+      sum += d * d;
+    }
+    diff[tau] = sum;
+  }
+
+  // Cumulative mean normalized difference function
+  const cmndf = new Float32Array(maxTau + 1);
+  cmndf[0] = 1;
+  let runningSum = 0;
+  for (let tau = 1; tau <= maxTau; tau++) {
+    runningSum += diff[tau];
+    cmndf[tau] = runningSum > 1e-9 ? (diff[tau] * tau) / runningSum : 1;
+  }
+
+  const threshold = 0.24;
+  let tauEst = -1;
+  for (let tau = minTau; tau < maxTau; tau++) {
+    if (cmndf[tau] < threshold) {
+      while (tau + 1 <= maxTau && cmndf[tau + 1] < cmndf[tau]) {
+        tau++;
+      }
+      tauEst = tau;
+      break;
+    }
+  }
+
+  // Fallback global minimum if slightly rough/polyphonic
+  if (tauEst === -1) {
+    let minVal = 1;
+    for (let tau = minTau; tau <= maxTau; tau++) {
+      if (cmndf[tau] < minVal) {
+        minVal = cmndf[tau];
+        tauEst = tau;
+      }
+    }
+    if (minVal > 0.36 || tauEst <= minTau) return null;
+  }
+
+  // Parabolic interpolation around tauEst
+  let betterTau = tauEst;
+  if (tauEst > minTau && tauEst < maxTau) {
+    const s0 = cmndf[tauEst - 1];
+    const s1 = cmndf[tauEst];
+    const s2 = cmndf[tauEst + 1];
+    const denom = 2 * (2 * s1 - s2 - s0);
+    if (Math.abs(denom) > 1e-9) {
+      betterTau = tauEst + (s2 - s0) / denom;
+    }
+  }
+
+  const freq = sampleRate / Math.max(1, betterTau);
+  if (freq < minHz || freq > maxHz) return null;
+  return { freq, clarity: clamp(1 - cmndf[tauEst], 0, 1) };
+}
+
+function estimateBpmFromOnsets(
+  cleaned: Float32Array,
+  sampleRate: number
+): number {
+  const hop = Math.max(256, Math.floor(sampleRate * 0.02)); // ~20ms
+  const numFrames = Math.floor(cleaned.length / hop);
+  if (numFrames < 30) return 100;
+
+  const env = new Float32Array(numFrames);
+  for (let f = 0; f < numFrames; f++) {
+    const start = f * hop;
+    let sum = 0;
+    for (let i = 0; i < hop; i++) {
+      const v = cleaned[start + i];
+      sum += v * v;
+    }
+    env[f] = Math.sqrt(sum / hop);
+  }
+
+  // Half-wave rectified onset flux
+  const onset = new Float32Array(numFrames);
+  for (let f = 1; f < numFrames; f++) {
+    onset[f] = Math.max(0, env[f] - env[f - 1]);
+  }
+
+  const fps = sampleRate / hop;
+  let bestBpm = 100;
+  let bestCorr = -Infinity;
+
+  for (let bpm = 64; bpm <= 168; bpm += 2) {
+    const lag = Math.round((60 / bpm) * fps);
+    if (lag <= 2 || lag >= numFrames - 2) continue;
+    let corr = 0;
+    for (let f = lag; f < numFrames; f++) {
+      corr += onset[f] * onset[f - lag] + 0.5 * onset[f] * onset[Math.max(0, f - lag * 2)];
+    }
+    // Gentle bias toward common natural vocal/groove tempos 85..130 BPM
+    const tempoPrior = 1 - Math.abs(bpm - 104) * 0.0022;
+    const score = corr * tempoPrior;
+    if (score > bestCorr) {
+      bestCorr = score;
+      bestBpm = bpm;
+    }
+  }
+  return bestBpm;
+}
+
+function median3(a: number, b: number, c: number): number {
+  if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
+  if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
+  return c;
+}
+
+/**
+ * Decodes clean musical notes (MIDI pitch, quantized 16th steps, duration, velocity, key, scale, chords)
+ * from raw mono audio samples — even rough, noisy, uneven, or multi-language recordings.
+ */
+export function decodeNotesFromSamples(
+  samples: Float32Array,
+  sampleRate: number,
+  opts: { maxSeconds?: number } = {}
+): DecodedAudioNotesResult {
+  const maxSamples = Math.min(
+    samples.length,
+    Math.floor((opts.maxSeconds ?? 42) * sampleRate)
+  );
+  const sliced = maxSamples < samples.length ? samples.subarray(0, maxSamples) : samples;
+  const durationSec = sliced.length / Math.max(8000, sampleRate);
+
+  const { cleaned, rms } = preconditionSamples(sliced, sampleRate);
+  if (rms < 0.002 || durationSec < 0.25) {
+    return {
+      hasAudio: false,
+      rmsLevel: rms,
+      durationSec,
+      bpm: 100,
+      keyPc: 0,
+      scale: 'major',
+      notes: [],
+      exactChords: [],
+      bars: 8,
+      notationText: '',
+    };
+  }
+
+  const bpm = estimateBpmFromOnsets(cleaned, sampleRate);
+  const winSize = sampleRate >= 32000 ? 2048 : 1024;
+  const hop = Math.max(256, Math.floor(sampleRate * 0.025)); // 25ms frame resolution
+
+  interface PitchFrame {
+    timeSec: number;
+    midi: number | null;
+    rms: number;
+    clarity: number;
+  }
+
+  const frames: PitchFrame[] = [];
+  for (let off = 0; off + winSize < cleaned.length; off += hop) {
+    let e = 0;
+    for (let i = 0; i < hop; i++) {
+      const v = cleaned[off + i];
+      e += v * v;
+    }
+    const frameRms = Math.sqrt(e / hop);
+    const est = yinPitchEstimate(cleaned, off, winSize, sampleRate);
+    const midiFloat = est ? 69 + 12 * Math.log2(est.freq / 440) : null;
+    const midi = midiFloat !== null && Number.isFinite(midiFloat)
+      ? clamp(Math.round(midiFloat), 36, 96)
+      : null;
+    frames.push({
+      timeSec: off / sampleRate,
+      midi,
+      rms: frameRms,
+      clarity: est?.clarity ?? 0,
+    });
+  }
+
+  // Median-smooth valid MIDI pitches across 3 neighboring voiced frames to strip glitches/vibrato outliers
+  const smoothedMidi: (number | null)[] = frames.map((f, i) => {
+    if (f.midi === null) return null;
+    const prev = frames[i - 1]?.midi;
+    const next = frames[i + 1]?.midi;
+    if (prev !== null && prev !== undefined && next !== null && next !== undefined) {
+      return median3(prev, f.midi, next);
+    }
+    return f.midi;
+  });
+
+  // Group stable pitch runs into note events
+  interface RawNote {
+    startSec: number;
+    endSec: number;
+    midi: number;
+    vel: number;
+  }
+  const rawNotes: RawNote[] = [];
+  let cur: { startIdx: number; midi: number; peakRms: number; count: number } | null = null;
+
+  for (let i = 0; i < frames.length; i++) {
+    const m = smoothedMidi[i];
+    const f = frames[i];
+    if (m === null) {
+      if (cur && cur.count >= 2) {
+        rawNotes.push({
+          startSec: frames[cur.startIdx].timeSec,
+          endSec: frames[i - 1].timeSec + hop / sampleRate,
+          midi: cur.midi,
+          vel: clamp(0.48 + cur.peakRms * 1.4, 0.45, 0.94),
+        });
+      }
+      cur = null;
+      continue;
+    }
+    if (!cur) {
+      cur = { startIdx: i, midi: m, peakRms: f.rms, count: 1 };
+    } else if (m === cur.midi) {
+      cur.count++;
+      if (f.rms > cur.peakRms) cur.peakRms = f.rms;
+    } else {
+      if (cur.count >= 2) {
+        rawNotes.push({
+          startSec: frames[cur.startIdx].timeSec,
+          endSec: frames[i - 1].timeSec + hop / sampleRate,
+          midi: cur.midi,
+          vel: clamp(0.48 + cur.peakRms * 1.4, 0.45, 0.94),
+        });
+      }
+      cur = { startIdx: i, midi: m, peakRms: f.rms, count: 1 };
+    }
+  }
+  if (cur && cur.count >= 2) {
+    rawNotes.push({
+      startSec: frames[cur.startIdx].timeSec,
+      endSec: frames[frames.length - 1].timeSec + hop / sampleRate,
+      midi: cur.midi,
+      vel: clamp(0.48 + cur.peakRms * 1.4, 0.45, 0.94),
+    });
+  }
+
+  // Merge ultra-brief same-pitch gaps (<70ms) caused by noisy breath/consonants
+  const mergedRaw: RawNote[] = [];
+  for (const rn of rawNotes) {
+    const prev = mergedRaw[mergedRaw.length - 1];
+    if (prev && prev.midi === rn.midi && rn.startSec - prev.endSec < 0.075) {
+      prev.endSec = rn.endSec;
+      prev.vel = Math.max(prev.vel, rn.vel);
+    } else if (rn.endSec - rn.startSec >= 0.065) {
+      mergedRaw.push({ ...rn });
+    }
+  }
+
+  // Quantize to 16th-note grid anchored at first note onset
+  const stepSec = 60 / (bpm * 4);
+  const firstStart = mergedRaw.length ? mergedRaw[0].startSec : 0;
+  const quantized: ExactNoteEvent[] = [];
+
+  for (const rn of mergedRaw) {
+    const relStart = Math.max(0, rn.startSec - firstStart);
+    const step = Math.round(relStart / stepSec);
+    const durSteps = clamp(Math.round((rn.endSec - rn.startSec) / stepSec), 1, 16);
+    const prev = quantized[quantized.length - 1];
+    if (prev && prev.step === step && prev.midi === rn.midi) {
+      prev.durSteps = Math.max(prev.durSteps, durSteps);
+      continue;
+    }
+    if (prev && prev.step === step && prev.midi !== rn.midi) {
+      // Shift slightly to preserve rapid melodic articulation without overlapping same step
+      quantized.push({
+        step: step + 1,
+        midi: rn.midi,
+        durSteps,
+        vel: Number(rn.vel.toFixed(2)),
+        track: 'lead',
+      });
+    } else {
+      quantized.push({
+        step,
+        midi: rn.midi,
+        durSteps,
+        vel: Number(rn.vel.toFixed(2)),
+        track: 'lead',
+      });
+    }
+  }
+
+  const trimmed = quantized.slice(0, 128);
+  const { keyPc, scale } = estimateKeyAndScale(trimmed);
+  const maxStep = trimmed.reduce((m, n) => Math.max(m, n.step + n.durSteps), 16);
+  const bars = clamp(Math.ceil(maxStep / 16 / 4) * 4, 8, 32);
+
+  // Build simple diatonic bar-by-bar chord support from melodic pitch classes in each bar
+  const exactChords: ExactChordBar[] = [];
+  const barCount = Math.max(4, Math.min(bars, Math.ceil(maxStep / 16)));
+  for (let b = 0; b < barCount; b++) {
+    const barNotes = trimmed.filter((n) => n.step >= b * 16 && n.step < (b + 1) * 16);
+    let rootPc = keyPc;
+    let isMinor = scale === 'minor' || scale === 'dorian' || scale === 'phrygian';
+    if (barNotes.length > 0) {
+      const pcWeight = new Array(12).fill(0);
+      for (const n of barNotes) pcWeight[mod12(n.midi)] += n.durSteps;
+      let bestPc = keyPc;
+      let bestW = -1;
+      for (let pc = 0; pc < 12; pc++) {
+        if (pcWeight[pc] > bestW) {
+          bestW = pcWeight[pc];
+          bestPc = pc;
+        }
+      }
+      rootPc = bestPc;
+      isMinor = mod12(rootPc - keyPc) === 2 || mod12(rootPc - keyPc) === 4 || mod12(rootPc - keyPc) === 9 || (scale === 'minor' && rootPc === keyPc);
+    }
+    const ints = isMinor ? [0, 3, 7] : [0, 4, 7];
+    const name = `${NOTE_NAMES[rootPc]}${isMinor ? 'm' : ''}`;
+    exactChords.push({ bar: b, rootPc, ints, name });
+  }
+
+  const notationText = formatNotesToString(trimmed, 2);
+
+  return {
+    hasAudio: trimmed.length > 0 || rms >= 0.0025,
+    rmsLevel: rms,
+    durationSec,
+    bpm,
+    keyPc,
+    scale,
+    notes: trimmed,
+    exactChords,
+    bars,
+    notationText,
+  };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+/**
+ * Downsamples & normalizes audio into a compact 16kHz mono 16-bit WAV base64 string
+ * suitable for fast multimodal analysis by Gemini even when original upload was video or large MP3.
+ */
+export function encodeMonoWavBase64(
+  samples: Float32Array,
+  sourceSampleRate: number,
+  targetSampleRate = 16000,
+  maxSeconds = 24
+): string {
+  const maxIn = Math.min(samples.length, Math.floor(maxSeconds * sourceSampleRate));
+  const ratio = Math.max(1, sourceSampleRate / targetSampleRate);
+  const outLen = Math.max(1, Math.floor(maxIn / ratio));
+  const { cleaned } = preconditionSamples(samples.subarray(0, maxIn), sourceSampleRate);
+
+  const down = new Float32Array(outLen);
+  let peak = 0;
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(cleaned.length - 1, Math.floor(i * ratio));
+    const v = cleaned[idx];
+    down[i] = v;
+    if (Math.abs(v) > peak) peak = Math.abs(v);
+  }
+  const norm = peak > 0.01 ? 0.9 / peak : 1;
+
+  const dataSize = outLen * 2;
+  const bytes = new Uint8Array(44 + dataSize);
+  const view = new DataView(bytes.buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, targetSampleRate, true);
+  view.setUint32(28, targetSampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let p = 44;
+  for (let i = 0; i < outLen; i++) {
+    const s = clamp(down[i] * norm, -1, 1);
+    view.setInt16(p, Math.round(s * 32767), true);
+    p += 2;
+  }
+
+  return uint8ToBase64(bytes);
+}
+
+/**
+ * Pure heuristic visual-to-music direction generator derived from image / multi-frame video stats
+ * (used both as visual context for Gemini and as instant offline/fallback scoring).
+ */
+export function classifyVisualFeatures(stats: VisualFrameStats): VisualMusicDirection {
+  const { avgLuminance, contrast, warmRatio, coolRatio, greenRatio, saturation, edgeEnergy, motionScore } = stats;
+
+  const isDark = avgLuminance < 0.34;
+  const isBright = avgLuminance > 0.62;
+  const isVibrant = saturation > 0.48;
+  const isWarm = warmRatio > coolRatio + 0.08;
+  const isCool = coolRatio > warmRatio + 0.08;
+  const isNatureGreen = greenRatio > 0.34;
+  const isFast = motionScore > 0.22 || (edgeEnergy > 0.42 && contrast > 0.45);
+
+  let genre: GenreId = 'cinematic';
+  let bpm = 92;
+  let keyPc = 0;
+  let scale: ScaleId = 'major';
+  let texture: TextureId = 'none';
+  let drums = true;
+  let title = 'Visual Reverie';
+  let patches = {
+    lead: 'piano',
+    chords: 'strings',
+    pad: 'warmpad',
+    arp: 'harp',
+    bass: 'upright',
+  };
+  let sceneSummary = '';
+
+  if (isDark && isVibrant && isFast) {
+    genre = 'synthwave';
+    bpm = Math.round(clamp(108 + motionScore * 42, 108, 134));
+    keyPc = 9; // A minor
+    scale = 'minor';
+    drums = true;
+    title = 'Neon Night Motion';
+    patches = { lead: 'sawlead', chords: 'supersaw', pad: 'warmpad', arp: 'saw', bass: 'reese' };
+    sceneSummary = 'High-contrast vivid night visuals with dynamic visual energy; scored with driving retro-electronic motion and warm analog bass.';
+  } else if (isDark && isCool) {
+    genre = 'ambient';
+    bpm = Math.round(clamp(68 + motionScore * 30, 66, 88));
+    keyPc = 2; // D minor
+    scale = 'dorian';
+    texture = 'rain';
+    drums = motionScore > 0.14;
+    title = 'Midnight Mist';
+    patches = { lead: 'bansuri', chords: 'epiano', pad: 'glasspad', arp: 'kalimba', bass: 'sinebass' };
+    sceneSummary = 'Deep cool nocturnal atmosphere; scored with spacious nocturnal pads, modal melody, and gentle mist ambience.';
+  } else if (isNatureGreen && !isFast) {
+    genre = 'ambient';
+    bpm = 78;
+    keyPc = 7; // G major / lydian
+    scale = 'lydian';
+    texture = 'wind';
+    drums = false;
+    title = 'Emerald Canopy';
+    patches = { lead: 'flute', chords: 'acousticguitar', pad: 'strings', arp: 'harp', bass: 'upright' };
+    sceneSummary = 'Lush natural foliage and calm daylight tone; scored with lyrical acoustic flute, strings, and gentle breeze texture.';
+  } else if (isCool && !isDark && saturation > 0.25) {
+    genre = 'bossa';
+    bpm = Math.round(clamp(96 + motionScore * 32, 90, 122));
+    keyPc = 5; // F major
+    scale = 'major';
+    texture = 'ocean';
+    drums = true;
+    title = 'Coastal Horizon';
+    patches = { lead: 'panflute', chords: 'nylon', pad: 'warmpad', arp: 'kalimba', bass: 'upright' };
+    sceneSummary = 'Open sky or coastal cool tones; scored with breezy nylon guitar chords, melodic wind, and soft shoreline wash.';
+  } else if (isWarm && !isFast) {
+    genre = 'hindustani';
+    bpm = 82;
+    keyPc = 4; // E
+    scale = 'lydian';
+    texture = 'none';
+    drums = false;
+    title = 'Golden Dusk Raga';
+    patches = { lead: 'sitar', chords: 'santoor', pad: 'shrutibox', arp: 'tanpura', bass: 'surbahar' };
+    sceneSummary = 'Warm amber and golden light; scored with expressive acoustic plucked strings and meditative twilight resonance.';
+  } else if (isFast || contrast > 0.48) {
+    genre = 'cinematic';
+    bpm = Math.round(clamp(104 + motionScore * 55, 102, 140));
+    keyPc = 2; // D minor
+    scale = 'minor';
+    drums = true;
+    title = 'Kinetic Horizon';
+    patches = { lead: 'violin', chords: 'brass', pad: 'strings', arp: 'piano', bass: 'cello' };
+    sceneSummary = 'Bold high-contrast composition with strong visual movement; scored with sweeping orchestral strings, percussion, and dramatic pulse.';
+  } else if (isBright) {
+    genre = 'pop';
+    bpm = 104;
+    keyPc = 0; // C major
+    scale = 'major';
+    drums = true;
+    title = 'Sunlit Canvas';
+    patches = { lead: 'piano', chords: 'acousticguitar', pad: 'choir', arp: 'marimba', bass: 'bassguitar' };
+    sceneSummary = 'Bright daylight clarity and uplifting colors; scored with crisp piano, acoustic guitar, and radiant major harmony.';
+  } else {
+    genre = 'lofi';
+    bpm = 84;
+    keyPc = 5;
+    scale = 'dorian';
+    texture = 'vinyl';
+    drums = true;
+    title = 'Still Frame Story';
+    patches = { lead: 'epiano', chords: 'epiano', pad: 'warmpad', arp: 'harp', bass: 'upright' };
+    sceneSummary = 'Balanced intimate scene; scored with warm electric piano chords and reflective melodic storytelling.';
+  }
+
+  const promptText = `${sceneSummary} Genre: ${genre}, ${bpm} BPM in ${NOTE_NAMES[keyPc]} ${scale}, featuring ${patches.lead}, ${patches.chords}, ${patches.pad}, and ${patches.bass}${drums ? '' : ', no drums'}.`;
+
+  return {
+    title,
+    genre,
+    bpm,
+    keyPc,
+    scale,
+    texture,
+    energy: clamp(0.32 + motionScore * 0.55 + contrast * 0.25, 0.2, 0.92),
+    brightness: clamp(0.42 + avgLuminance * 0.4, 0.35, 0.88),
+    space: clamp(0.38 + (1 - motionScore) * 0.3, 0.25, 0.8),
+    drums,
+    patches,
+    sceneSummary,
+    promptText,
+  };
+}
+
+function sampleCanvasPixelStats(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  prevRgb?: Uint8ClampedArray
+): {
+  stats: VisualFrameStats;
+  rgbSample: Uint8ClampedArray;
+  motionDelta: number;
+} {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const totalPixels = w * h;
+  let lumSum = 0;
+  let lumSqSum = 0;
+  let warmCount = 0;
+  let coolCount = 0;
+  let greenCount = 0;
+  let satSum = 0;
+  let edgeSum = 0;
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let motionSum = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i] / 255;
+    const g = data[i + 1] / 255;
+    const b = data[i + 2] / 255;
+    rSum += data[i];
+    gSum += data[i + 1];
+    bSum += data[i + 2];
+
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    lumSum += lum;
+    lumSqSum += lum * lum;
+    satSum += maxC > 0.01 ? (maxC - minC) / maxC : 0;
+
+    if (r > b + 0.08 && r >= g - 0.04) warmCount++;
+    if (b > r + 0.08) coolCount++;
+    if (g > r + 0.05 && g > b + 0.03) greenCount++;
+
+    if (i >= 4) {
+      const pr = data[i - 4] / 255;
+      const pg = data[i - 3] / 255;
+      const pb = data[i - 2] / 255;
+      edgeSum += (Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb)) / 3;
+    }
+
+    if (prevRgb) {
+      motionSum +=
+        (Math.abs(data[i] - prevRgb[i]) +
+          Math.abs(data[i + 1] - prevRgb[i + 1]) +
+          Math.abs(data[i + 2] - prevRgb[i + 2])) /
+        (3 * 255);
+    }
+  }
+
+  const avgLum = lumSum / totalPixels;
+  const variance = Math.max(0, lumSqSum / totalPixels - avgLum * avgLum);
+  const contrast = clamp(Math.sqrt(variance) * 2.5, 0, 1);
+
+  const avgR = Math.round(rSum / totalPixels);
+  const avgG = Math.round(gSum / totalPixels);
+  const avgB = Math.round(bSum / totalPixels);
+  const dominantHex = `#${avgR.toString(16).padStart(2, '0')}${avgG.toString(16).padStart(2, '0')}${avgB.toString(16).padStart(2, '0')}`;
+
+  return {
+    stats: {
+      avgLuminance: avgLum,
+      contrast,
+      warmRatio: warmCount / totalPixels,
+      coolRatio: coolCount / totalPixels,
+      greenRatio: greenCount / totalPixels,
+      saturation: satSum / totalPixels,
+      edgeEnergy: clamp((edgeSum / totalPixels) * 3.5, 0, 1),
+      motionScore: prevRgb ? clamp((motionSum / totalPixels) * 3.2, 0, 1) : 0,
+      dominantHex,
+      aspectRatio: w / Math.max(1, h),
+      width: w,
+      height: h,
+    },
+    rgbSample: new Uint8ClampedArray(data),
+    motionDelta: prevRgb ? clamp((motionSum / totalPixels) * 3.2, 0, 1) : 0,
+  };
+}
+
+function mixAudioBufferToMono(buf: AudioBuffer): Float32Array {
+  const len = buf.length;
+  const ch = buf.numberOfChannels;
+  if (ch === 1) return buf.getChannelData(0);
+  const mono = new Float32Array(len);
+  for (let c = 0; c < ch; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) mono[i] += d[i] / ch;
+  }
+  return mono;
+}
+
+/**
+ * Browser helper: prepares audio, video, or image files for deep multimodal & DSP analysis.
+ */
+export async function prepareUploadedMedia(file: File): Promise<PreparedMediaPayload> {
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const isImage = mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'].includes(ext);
+  const isVideo = mime.startsWith('video/') || ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'ogv'].includes(ext);
+  const kind: 'audio' | 'image' | 'video' = isImage ? 'image' : isVideo ? 'video' : 'audio';
+  const previewUrl = URL.createObjectURL(file);
+
+  if (kind === 'image') {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode uploaded photo.'));
+      el.src = previewUrl;
+    });
+
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(32, Math.round((img.naturalWidth || 320) * scale));
+    const h = Math.max(32, Math.round((img.naturalHeight || 240) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D unavailable for image scanning.');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Sample stats at compact 160px canvas for instant precision
+    const statCanvas = document.createElement('canvas');
+    statCanvas.width = 160;
+    statCanvas.height = Math.max(48, Math.round((160 * h) / w));
+    const statCtx = statCanvas.getContext('2d', { willReadFrequently: true })!;
+    statCtx.drawImage(img, 0, 0, statCanvas.width, statCanvas.height);
+    const { stats } = sampleCanvasPixelStats(statCtx, statCanvas.width, statCanvas.height);
+    stats.width = img.naturalWidth || w;
+    stats.height = img.naturalHeight || h;
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const imageBase64 = dataUrl.split(',')[1] || '';
+
+    return {
+      kind: 'image',
+      fileName: file.name,
+      mimeType: file.type || 'image/jpeg',
+      sizeBytes: file.size,
+      previewUrl,
+      imageBase64,
+      imageMimeType: 'image/jpeg',
+      visualStats: stats,
+      visualDirection: classifyVisualFeatures(stats),
+    };
+  }
+
+  // Try extracting audio track for both audio files and video files
+  let decodedAudio: DecodedAudioNotesResult | undefined;
+  let wavBase64: string | undefined;
+  try {
+    const ab = await file.arrayBuffer();
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    try {
+      const audioBuf = await ctx.decodeAudioData(ab.slice(0));
+      const mono = mixAudioBufferToMono(audioBuf);
+      decodedAudio = decodeNotesFromSamples(mono, audioBuf.sampleRate, { maxSeconds: 45 });
+      if (decodedAudio.hasAudio) {
+        wavBase64 = encodeMonoWavBase64(mono, audioBuf.sampleRate, 16000, 22);
+      }
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  } catch {
+    // Silent video or video container without audio stream
+    decodedAudio = undefined;
+  }
+
+  if (kind === 'audio') {
+    if (!decodedAudio || !decodedAudio.hasAudio) {
+      throw new Error('No pitched audio signal detected in this file. Try uploading an MP3, WAV, M4A, or OGG with audible sound.');
+    }
+    return {
+      kind: 'audio',
+      fileName: file.name,
+      mimeType: file.type || 'audio/wav',
+      sizeBytes: file.size,
+      previewUrl,
+      decodedAudio,
+      wavBase64,
+    };
+  }
+
+  // Video: ALWAYS read metadata + scan frames across the timeline (essential for silent videos AND enriches scored videos!)
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = previewUrl;
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('Timed out loading video metadata.')), 12000);
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error('Browser could not read this video format. Try MP4 or WebM.'));
+    };
+  });
+
+  const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 8;
+  const vw = video.videoWidth || 640;
+  const vh = video.videoHeight || 360;
+  const maxFrameW = 480;
+  const scale = Math.min(1, maxFrameW / Math.max(1, vw));
+  const fw = Math.max(64, Math.round(vw * scale));
+  const fh = Math.max(48, Math.round(vh * scale));
+
+  const frameCanvas = document.createElement('canvas');
+  frameCanvas.width = fw;
+  frameCanvas.height = fh;
+  const fCtx = frameCanvas.getContext('2d')!;
+
+  const statCanvas = document.createElement('canvas');
+  statCanvas.width = 128;
+  statCanvas.height = Math.max(36, Math.round((128 * vh) / Math.max(1, vw)));
+  const sCtx = statCanvas.getContext('2d', { willReadFrequently: true })!;
+
+  const sampleFractions = [0.06, 0.22, 0.38, 0.54, 0.72, 0.88];
+  const videoFrames: { timeSec: number; base64: string; mimeType: string; previewDataUrl: string }[] = [];
+  const allStats: VisualFrameStats[] = [];
+  let prevRgb: Uint8ClampedArray | undefined;
+  let motionAccum = 0;
+  let motionCount = 0;
+
+  for (const frac of sampleFractions) {
+    const t = clamp(durationSec * frac, 0.05, Math.max(0.05, durationSec - 0.05));
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(() => resolve(), 2000);
+      const onSeeked = () => {
+        window.clearTimeout(timeout);
+        video.removeEventListener('seeked', onSeeked);
+        resolve();
+      };
+      video.addEventListener('seeked', onSeeked);
+      try {
+        video.currentTime = t;
+      } catch {
+        window.clearTimeout(timeout);
+        resolve();
+      }
+    });
+
+    fCtx.drawImage(video, 0, 0, fw, fh);
+    const previewDataUrl = frameCanvas.toDataURL('image/jpeg', 0.8);
+    const base64 = previewDataUrl.split(',')[1] || '';
+    videoFrames.push({ timeSec: Number(t.toFixed(2)), base64, mimeType: 'image/jpeg', previewDataUrl });
+
+    sCtx.drawImage(video, 0, 0, statCanvas.width, statCanvas.height);
+    const { stats, rgbSample, motionDelta } = sampleCanvasPixelStats(
+      sCtx,
+      statCanvas.width,
+      statCanvas.height,
+      prevRgb
+    );
+    if (prevRgb) {
+      motionAccum += motionDelta;
+      motionCount++;
+    }
+    prevRgb = rgbSample;
+    allStats.push(stats);
+  }
+
+  const avgVisualStats: VisualFrameStats = {
+    avgLuminance: allStats.reduce((s, a) => s + a.avgLuminance, 0) / Math.max(1, allStats.length),
+    contrast: allStats.reduce((s, a) => s + a.contrast, 0) / Math.max(1, allStats.length),
+    warmRatio: allStats.reduce((s, a) => s + a.warmRatio, 0) / Math.max(1, allStats.length),
+    coolRatio: allStats.reduce((s, a) => s + a.coolRatio, 0) / Math.max(1, allStats.length),
+    greenRatio: allStats.reduce((s, a) => s + a.greenRatio, 0) / Math.max(1, allStats.length),
+    saturation: allStats.reduce((s, a) => s + a.saturation, 0) / Math.max(1, allStats.length),
+    edgeEnergy: allStats.reduce((s, a) => s + a.edgeEnergy, 0) / Math.max(1, allStats.length),
+    motionScore: motionCount > 0 ? clamp(motionAccum / motionCount, 0, 1) : 0.15,
+    dominantHex: allStats[Math.floor(allStats.length / 2)]?.dominantHex || '#2a303c',
+    aspectRatio: vw / Math.max(1, vh),
+    width: vw,
+    height: vh,
+    durationSec,
+  };
+
+  const aspectLabel: ExtractedVideoMetadata['aspectLabel'] =
+    vw > vh * 1.1 ? 'landscape' : vh > vw * 1.1 ? 'portrait' : 'square';
+
+  const videoMetadata: ExtractedVideoMetadata = {
+    fileName: file.name,
+    mimeType: file.type || 'video/mp4',
+    sizeBytes: file.size,
+    durationSec: Number(durationSec.toFixed(2)),
+    width: vw,
+    height: vh,
+    aspectLabel,
+    hasAudio: Boolean(decodedAudio?.hasAudio),
+    audioRms: decodedAudio?.rmsLevel ?? 0,
+    frameCount: videoFrames.length,
+    motionScore: Number(avgVisualStats.motionScore.toFixed(2)),
+  };
+
+  return {
+    kind: 'video',
+    fileName: file.name,
+    mimeType: file.type || 'video/mp4',
+    sizeBytes: file.size,
+    previewUrl,
+    decodedAudio,
+    wavBase64,
+    videoFrames,
+    videoMetadata,
+    visualStats: avgVisualStats,
+    visualDirection: classifyVisualFeatures(avgVisualStats),
+  };
+}
+
+/**
+ * Muxes an uploaded video (visual frames) + Tonewright generated stereo AudioBuffer
+ * into a downloadable video file (.webm) using Canvas captureStream + MediaRecorder.
+ */
+export async function renderVideoWithScoredAudio(
+  videoUrl: string,
+  audioBuffer: AudioBuffer,
+  onProgress?: (pct: number) => void
+): Promise<{ blob: Blob; mimeType: string; extension: string }> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Your browser does not support in-browser video export (MediaRecorder unavailable).');
+  }
+
+  const video = document.createElement('video');
+  video.src = videoUrl;
+  video.muted = true;
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('Video failed to load for export.')), 10000);
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error('Could not read video stream for export.'));
+    };
+  });
+
+  const vw = video.videoWidth || 640;
+  const vh = video.videoHeight || 360;
+  const maxW = 960;
+  const scale = Math.min(1, maxW / Math.max(1, vw));
+  const outW = Math.max(64, Math.round((vw * scale) / 2) * 2);
+  const outH = Math.max(64, Math.round((vh * scale) / 2) * 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D unavailable for video muxing.');
+
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
+  const dest = audioCtx.createMediaStreamDestination();
+  const bufSource = audioCtx.createBufferSource();
+  bufSource.buffer = audioBuffer;
+  bufSource.connect(dest);
+
+  const canvasStream = canvas.captureStream(24);
+  const combined = new MediaStream([
+    ...canvasStream.getVideoTracks(),
+    ...dest.stream.getAudioTracks(),
+  ]);
+
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  const chosenMime = candidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+  const recorder = new MediaRecorder(combined, {
+    mimeType: chosenMime,
+    videoBitsPerSecond: 2_500_000,
+    audioBitsPerSecond: 160_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const targetSec = Math.min(
+    Math.max(2, Number.isFinite(video.duration) && video.duration > 0 ? video.duration : audioBuffer.duration),
+    audioBuffer.duration
+  );
+
+  video.currentTime = 0;
+  video.loop = false;
+
+  const donePromise = new Promise<{ blob: Blob; mimeType: string; extension: string }>((resolve, reject) => {
+    recorder.onstop = () => {
+      resolve({
+        blob: new Blob(chunks, { type: chosenMime }),
+        mimeType: chosenMime,
+        extension: 'webm',
+      });
+    };
+    recorder.onerror = () => reject(new Error('Video recording failed during export.'));
+  });
+
+  let rafId = 0;
+  const drawFrame = () => {
+    if (video.readyState >= 2) {
+      ctx.drawImage(video, 0, 0, outW, outH);
+    }
+    if (onProgress) {
+      onProgress(clamp(Math.round((video.currentTime / Math.max(0.5, targetSec)) * 100), 1, 99));
+    }
+    rafId = window.requestAnimationFrame(drawFrame);
+  };
+
+  recorder.start(250);
+  bufSource.start(0);
+  await video.play();
+  drawFrame();
+
+  await new Promise<void>((resolve) => {
+    const stopAll = () => {
+      window.clearInterval(poll);
+      window.cancelAnimationFrame(rafId);
+      resolve();
+    };
+    const startedAt = performance.now();
+    const poll = window.setInterval(() => {
+      const elapsed = (performance.now() - startedAt) / 1000;
+      if (video.ended || elapsed >= targetSec) {
+        stopAll();
+      }
+    }, 100);
+    video.onended = stopAll;
+  });
+
+  try {
+    video.pause();
+    bufSource.stop();
+  } catch {
+    // ignore already stopped
+  }
+  if (recorder.state !== 'inactive') {
+    recorder.stop();
+  }
+  const result = await donePromise;
+  onProgress?.(100);
+  await audioCtx.close().catch(() => {});
+  return result;
+}
+
+export function formatDecodedNotesSummary(decoded: DecodedAudioNotesResult): string {
+  const keyName = NOTE_NAMES[decoded.keyPc] || 'C';
+  const noteNamesPreview = decoded.notes
+    .slice(0, 8)
+    .map((n) => midiToName(n.midi))
+    .join(' ');
+  return `${decoded.notes.length} notes (${noteNamesPreview}${decoded.notes.length > 8 ? '…' : ''}) · ${decoded.bpm} BPM · ${keyName} ${decoded.scale}`;
+}

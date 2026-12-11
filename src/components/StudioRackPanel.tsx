@@ -8,6 +8,7 @@ import {
   TEXTURE_LABEL,
   TEXTURES,
   WESTERN_KITS,
+  WORLD_KITS,
 } from '../music/styles';
 import { NOTE_NAMES, SCALE_LABEL, SCALES } from '../music/theory';
 
@@ -289,6 +290,13 @@ export function StudioRackPanel({
                 </optgroup>
                 <optgroup label="Indian Classical">
                   {INDIAN_KITS_LIST.map((k) => (
+                    <option key={k} value={k}>
+                      {KIT_LABEL[k]}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Global Percussion">
+                  {WORLD_KITS.map((k) => (
                     <option key={k} value={k}>
                       {KIT_LABEL[k]}
                     </option>

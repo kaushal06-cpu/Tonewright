@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describeSpec, generateUnlimitedPrompt, mergeAISpec, normalizeSpec, parseKey, parsePrompt, slug } from './promptParser';
+import {
+  applyMixModeToSpec,
+  describeSpec,
+  generateUnlimitedPrompt,
+  mergeAISpec,
+  normalizeSpec,
+  parseKey,
+  parsePrompt,
+  slug,
+} from './promptParser';
 import { EXAMPLE_PROMPTS } from './styles';
 
 test('parseKey extracts note pitch class, accidentals, and scale quality', () => {
@@ -181,3 +190,75 @@ test('parsePrompt activates focused damru percussion mode with custom twin-pelle
   assert.ok(spec.customDrumPattern?.kick && spec.customDrumPattern?.perc);
 });
 
+test('parsePrompt preserves pure Indian acoustic isolation in Original Only mode and blends in Mix Modern mode', () => {
+  const sitarRelax = parsePrompt('sitar for deep and mental relaxation', { mixModern: false });
+  assert.equal(sitarRelax.genre, 'hindustani');
+  assert.equal(sitarRelax.drums, false);
+  assert.equal(sitarRelax.patches.lead, 'sitar');
+  assert.equal(sitarRelax.patches.arp, 'tanpura');
+  assert.equal(sitarRelax.explicitLayers?.bass, false);
+  assert.equal(sitarRelax.explicitLayers?.chords, false);
+
+  const sitarModern = applyMixModeToSpec(sitarRelax, true);
+  assert.equal(sitarModern.mixModern, true);
+  assert.equal(sitarModern.patches.lead, 'sitar');
+  assert.equal(sitarModern.drums, true);
+  assert.equal(sitarModern.explicitLayers?.bass, true);
+  assert.equal(sitarModern.explicitLayers?.chords, true);
+
+  const shivji = parsePrompt('shivji damru', { mixModern: false });
+  assert.equal(shivji.kit, 'damru');
+  assert.equal(shivji.drums, true);
+  assert.equal(shivji.patches.arp, 'tanpura');
+  assert.equal(shivji.patches.pad, 'shrutibox');
+  assert.equal(shivji.explicitLayers?.bass, false);
+  assert.equal(shivji.explicitLayers?.chords, false);
+  assert.equal(shivji.explicitLayers?.lead, false);
+
+  const ensemble = parsePrompt('tanpura, sitar, mridangam, damru, tabla', { mixModern: false });
+  assert.equal(ensemble.genre, 'hindustani');
+  assert.equal(ensemble.patches.lead, 'sitar');
+  assert.equal(ensemble.patches.arp, 'tanpura');
+  assert.equal(ensemble.drums, true);
+  assert.equal(ensemble.explicitLayers?.bass, false);
+  assert.equal(ensemble.explicitLayers?.chords, false);
+});
+
+test('parsePrompt recognizes global Hornbostel-Sachs instruments and percussion kits', () => {
+  const folk = parsePrompt('Acoustic guitar and violin duet with marimba, djembe groove, and oud');
+  assert.equal(folk.patches.chords, 'acousticguitar');
+  assert.equal(folk.patches.lead, 'violin');
+  assert.equal(folk.patches.arp, 'marimba');
+  assert.equal(folk.kit, 'djembe');
+
+  const dar = parsePrompt('Middle Eastern oud melody with darbuka percussion');
+  assert.equal(dar.patches.lead, 'oud');
+  assert.equal(dar.kit, 'darbuka');
+
+  const handpan = parsePrompt('Meditative handpan and bansuri flute at 76 BPM');
+  assert.equal(handpan.patches.arp, 'handpan');
+  assert.equal(handpan.patches.lead, 'bansuri');
+
+  const rock = parsePrompt('Driving electric guitar riff with church pipe organ');
+  assert.equal(rock.patches.lead, 'electricguitar');
+  assert.equal(rock.patches.pad, 'pipeorgan');
+});
+
+test('parsePrompt recognizes newly expanded Indian and global instruments', () => {
+  const thereminSpec = parsePrompt('Eerie sci-fi melody with theremin and clavinet groove');
+  assert.equal(thereminSpec.patches.lead, 'theremin');
+  assert.equal(thereminSpec.patches.chords, 'clavinet');
+
+  const dudukSpec = parsePrompt('Soulful Armenian duduk and bassoon over cello drone');
+  assert.equal(dudukSpec.patches.lead, 'duduk');
+  assert.equal(dudukSpec.patches.pad, 'cello');
+
+  const surbaharSpec = parsePrompt('Deep midnight Surbahar and Ravanahatha meditation', { mixModern: false });
+  assert.equal(surbaharSpec.genre, 'hindustani');
+  assert.equal(surbaharSpec.patches.lead, 'surbahar');
+  assert.equal(surbaharSpec.patches.pad, 'ravanahatha');
+
+  const bulbulSpec = parsePrompt('Folk Bulbul Tarang with tuba bassline');
+  assert.equal(bulbulSpec.patches.lead, 'bulbul');
+  assert.equal(bulbulSpec.patches.bass, 'tuba');
+});

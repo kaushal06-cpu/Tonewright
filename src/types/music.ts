@@ -122,6 +122,7 @@ export interface CompositionSpec {
   customSections?: SectionBlockSpec[];
   patches: Partial<TrackPatches>;
   kit: string;
+  mixModern?: boolean;
   moods?: string[];
   explicitLayers?: Partial<Record<InstrumentLayerId, boolean>>;
   sectionOverrides?: Partial<Record<SectionType, SectionLayerOverride>>;

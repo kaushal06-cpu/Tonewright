@@ -253,9 +253,9 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     const p = ctx.createStereoPanner();
     const targetDry = t === 'chords' || t === 'pad' ? duckBus : dryBus;
 
-    // Clean low-end clutter out of melodic/chord tracks so kick + bass sit cleanly without mud
+    // Trim only sub-bass rumble out of melodic/chord tracks while preserving full acoustic body warmth down to C3/B3
     if (t === 'chords' || t === 'pad' || t === 'arp' || t === 'lead') {
-      const hpf = biq(ctx, 'highpass', t === 'chords' || t === 'pad' ? 125 : 155, 0.55);
+      const hpf = biq(ctx, 'highpass', t === 'chords' || t === 'pad' ? 65 : 85, 0.55);
       g.connect(hpf);
       hpf.connect(p);
     } else {

@@ -129,6 +129,59 @@ export function buildMidi(song: GeneratedSong): Uint8Array {
   return new Uint8Array(chunks);
 }
 
+export function buildSoloMidi(
+  notes: { step: number; midi: number; durSteps: number; vel: number }[],
+  bpm: number
+): Uint8Array {
+  const ppq = 480;
+  const stepTicks = ppq / 4;
+  const usPerBeat = Math.round(60000000 / Math.max(40, bpm));
+  const tempoBytes = new Uint8Array([
+    0x00, 0xff, 0x51, 0x03,
+    (usPerBeat >> 16) & 0xff,
+    (usPerBeat >> 8) & 0xff,
+    usPerBeat & 0xff,
+    0x00, 0xff, 0x2f, 0x00,
+  ]);
+  const minStep = notes.reduce((m, n) => Math.min(m, n.step), Infinity);
+  const offset = Number.isFinite(minStep) ? minStep : 0;
+  const rawEvents: { tick: number; status: number; d1: number; d2: number }[] = [];
+  for (const n of notes) {
+    const pitch = clamp(Math.round(n.midi), 0, 127);
+    const vel = clamp(Math.round(n.vel * 120), 1, 127);
+    const t0 = Math.round(Math.max(0, n.step - offset) * stepTicks);
+    const t1 = Math.max(t0 + 24, Math.round((Math.max(0, n.step - offset) + n.durSteps) * stepTicks));
+    rawEvents.push({ tick: t0, status: 0x90, d1: pitch, d2: vel });
+    rawEvents.push({ tick: t1, status: 0x80, d1: pitch, d2: 0 });
+  }
+  rawEvents.sort((a, b) => a.tick - b.tick || a.status - b.status);
+  const noteBytes: number[] = [];
+  let lastTick = 0;
+  for (const e of rawEvents) {
+    noteBytes.push(...vlq(e.tick - lastTick), e.status, e.d1, e.d2);
+    lastTick = e.tick;
+  }
+  noteBytes.push(0x00, 0xff, 0x2f, 0x00);
+  const tracksData = [tempoBytes, new Uint8Array(noteBytes)];
+  const chunks: number[] = [
+    0x4d, 0x54, 0x68, 0x64, 0x00, 0x00, 0x00, 0x06,
+    0x00, 0x01,
+    0x00, 0x02,
+    (ppq >> 8) & 0xff, ppq & 0xff,
+  ];
+  for (const td of tracksData) {
+    chunks.push(
+      0x4d, 0x54, 0x72, 0x6b,
+      (td.length >> 24) & 0xff,
+      (td.length >> 16) & 0xff,
+      (td.length >> 8) & 0xff,
+      td.length & 0xff,
+      ...td
+    );
+  }
+  return new Uint8Array(chunks);
+}
+
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {

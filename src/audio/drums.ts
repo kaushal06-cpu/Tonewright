@@ -424,8 +424,97 @@ function indianStroke(
     ng.connect(dst);
   };
 
-  if (kitName === 'manjira' || kitName === 'khartal') {
-    dHat(ctx, dst, t, v, { hp: 5600, dec: lane === 'ohat' ? 0.36 : 0.09, g: 0.22, shimmer: 0.45 });
+  const bronzeCymbalRing = (baseHz: number, dec: number, gain: number) => {
+    [1, 1.49, 2.18].forEach((ratio, idx) => {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(baseHz * ratio, t);
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.0001, t);
+      og.gain.linearRampToValueAtTime((gain * 0.42) / (idx + 1), t + 0.0025);
+      og.gain.exponentialRampToValueAtTime(0.0001, t + dec * (1 - idx * 0.15));
+      o.connect(og).connect(dst);
+      o.start(t);
+      o.stop(t + dec + 0.03);
+    });
+  };
+
+  // Bronze temple cymbals (Manjira / Jhanjh / Elathalam)
+  if (kitName === 'manjira') {
+    if (lane === 'kick' || lane === 'ohat') {
+      bronzeCymbalRing(2860, 0.44, v * 0.42);
+    } else if (lane === 'clap') {
+      bronzeCymbalRing(3380, 0.14, v * 0.36);
+      dHat(ctx, dst, t, v * 0.7, { hp: 5800, dec: 0.12, g: 0.2, shimmer: 0.42 });
+    } else {
+      bronzeCymbalRing(3520, lane === 'snare' ? 0.24 : 0.08, v * 0.32);
+    }
+    return;
+  }
+
+  // Wooden clackers + brass jingles (Khartal / Chimta)
+  if (kitName === 'khartal') {
+    const clack = noiseSrc(ctx, t, 0.032, true);
+    const bp = biq(ctx, 'bandpass', lane === 'kick' ? 1480 : 2150, 1.8);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.0001, t);
+    cg.gain.linearRampToValueAtTime(v * 0.56, t + 0.002);
+    cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.025);
+    clack.connect(bp).connect(cg).connect(dst);
+    if (lane === 'clap' || lane === 'ohat') {
+      bronzeCymbalRing(4650, 0.11, v * 0.22);
+    }
+    return;
+  }
+
+  // Terracotta Ghatam (clay pot with signature Helmholtz gumki air-cavity slide & ceramic slap)
+  if (kitName === 'ghatam') {
+    if (lane === 'kick') {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(220, t);
+      o.frequency.exponentialRampToValueAtTime(98, t + 0.065);
+      o.frequency.exponentialRampToValueAtTime(142, t + 0.18);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(v * 0.68, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      o.connect(g).connect(dst);
+      o.start(t);
+      o.stop(t + 0.31);
+    } else if (lane === 'snare' || lane === 'clap') {
+      mkMembrane(520, 445, 0.11, v * 0.48, 1.62, 2600);
+    } else {
+      mkMembrane(780, 690, 0.055, v * 0.36, 1.48, 3400);
+    }
+    return;
+  }
+
+  // Kanjira / Duff / Dafli (frame drums with metallic jingles)
+  if (kitName === 'kanjira' || kitName === 'duff') {
+    const isDuff = kitName === 'duff';
+    if (lane === 'kick') {
+      mkMembrane(isDuff ? 142 : 165, isDuff ? 64 : 76, 0.28, v * 0.62, 1.56, 1300);
+    } else if (lane === 'snare' || lane === 'clap') {
+      mkMembrane(290, 245, 0.14, v * 0.45, 1.85, 2200);
+      dHat(ctx, dst, t, v * 0.7, { hp: 6200, dec: 0.085, g: 0.2, shimmer: 0.38 });
+    } else {
+      dHat(ctx, dst, t, v * 0.65, { hp: 6800, dec: lane === 'ohat' ? 0.2 : 0.055, g: 0.22, shimmer: 0.36 });
+    }
+    return;
+  }
+
+  // Nagara / Nakkara / Chaughada (deep ceremonial temple kettle drums)
+  if (kitName === 'nagara') {
+    if (lane === 'kick') {
+      mkMembrane(118, 56, 0.52, v * 0.74, 1.5, 820);
+    } else if (lane === 'snare' || lane === 'clap') {
+      mkMembrane(168, 112, 0.32, v * 0.6, 1.68, 1450);
+    } else if (lane === 'ohat') {
+      bronzeCymbalRing(2480, 0.38, v * 0.24);
+    } else {
+      mkMembrane(340, 295, 0.085, v * 0.36, 1.8, 2200);
+    }
     return;
   }
 
@@ -448,9 +537,100 @@ function indianStroke(
   }
 }
 
+function worldStroke(
+  ctx: BaseAudioContext,
+  dst: AudioNode,
+  t: number,
+  v: number,
+  kitName: string,
+  lane: DrumLaneId
+) {
+  const skinHit = (f1: number, f0: number, dec: number, gain: number, slapHz = 1800) => {
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f1, t);
+    o.frequency.exponentialRampToValueAtTime(f0, t + 0.045);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + dec);
+    o.connect(g).connect(dst);
+    o.start(t);
+    o.stop(t + dec + 0.03);
+
+    const n = noiseSrc(ctx, t, 0.022, true);
+    const bp = biq(ctx, 'bandpass', slapHz, 1.2);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.linearRampToValueAtTime(gain * 0.24, t + 0.002);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.015);
+    n.connect(bp).connect(ng).connect(dst);
+  };
+
+  if (kitName === 'djembe') {
+    if (lane === 'kick') skinHit(155, 76, 0.32, v * 0.72, 850);
+    else if (lane === 'snare') skinHit(265, 225, 0.16, v * 0.56, 1750);
+    else if (lane === 'clap') skinHit(480, 410, 0.095, v * 0.5, 2800);
+    else if (lane === 'perc') skinHit(330, 290, 0.12, v * 0.45, 2100);
+    else dHat(ctx, dst, t, v, { type: 'shaker', hp: 5200, dec: lane === 'ohat' ? 0.18 : 0.055, g: 0.22, shimmer: 0 });
+    return;
+  }
+
+  if (kitName === 'darbuka') {
+    // Middle Eastern Darbuka / Doumbek / Tombak: deep Doum + sharp metallic Tek slap
+    if (lane === 'kick') skinHit(145, 68, 0.34, v * 0.72, 920);
+    else if (lane === 'snare' || lane === 'clap') skinHit(460, 405, 0.085, v * 0.52, 3100);
+    else dHat(ctx, dst, t, v * 0.7, { hp: 6400, dec: lane === 'ohat' ? 0.18 : 0.045, g: 0.22, shimmer: 0.32 });
+    return;
+  }
+
+  if (kitName === 'latin') {
+    // Conga / Bongo / Cajon / Clave ensemble
+    if (lane === 'kick') skinHit(132, 62, 0.26, v * 0.7, 900);
+    else if (lane === 'snare') skinHit(275, 235, 0.17, v * 0.55, 1900);
+    else if (lane === 'clap') skinHit(2450, 2320, 0.055, v * 0.38, 2600); // Crisp Clave
+    else if (lane === 'perc') skinHit(385, 340, 0.14, v * 0.48, 2200);
+    else dHat(ctx, dst, t, v, { type: 'shaker', hp: 5400, dec: lane === 'ohat' ? 0.18 : 0.05, g: 0.24, shimmer: 0 });
+    return;
+  }
+
+  if (kitName === 'gamelan') {
+    // Indonesian Bronze Gamelan (Kendang + Gong Ageng + Metallophone shimmer)
+    if (lane === 'kick') {
+      skinHit(92, 54, 0.75, v * 0.72, 640);
+    } else if (lane === 'snare' || lane === 'clap') {
+      skinHit(220, 178, 0.18, v * 0.52, 1500);
+    } else {
+      const f = lane === 'ohat' ? 740 : 1240;
+      [1, 2.02].forEach((r, idx) => {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f * r, t);
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(0.0001, t);
+        og.gain.linearRampToValueAtTime((v * 0.28) / (idx + 1), t + 0.004);
+        og.gain.exponentialRampToValueAtTime(0.0001, t + (lane === 'ohat' ? 0.65 : 0.22));
+        o.connect(og).connect(dst);
+        o.start(t);
+        o.stop(t + 0.7);
+      });
+    }
+    return;
+  }
+
+  // Concert Orchestral Timpani
+  if (lane === 'kick') skinHit(115, 65, 0.85, v * 0.76, 620);
+  else if (lane === 'snare') dSnare(ctx, dst, t, v, KITS.cinema.snare);
+  else if (lane === 'clap') dHat(ctx, dst, t, v * 0.7, { hp: 4600, dec: 0.85, g: 0.28, shimmer: 0.36 });
+  else if (lane === 'perc') skinHit(165, 98, 0.58, v * 0.64, 720);
+  else dHat(ctx, dst, t, v * 0.55, { type: 'shaker', hp: 5200, dec: 0.06, g: 0.16, shimmer: 0 });
+}
+
 const INDIAN_KIT_SET = new Set([
   'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
+  'nagara', 'duff',
 ]);
+const WORLD_KIT_SET = new Set(['djembe', 'darbuka', 'latin', 'gamelan', 'timpani']);
 
 export function playDrumHit(
   kitName: string,
@@ -463,6 +643,10 @@ export function playDrumHit(
 ) {
   if (INDIAN_KIT_SET.has(kitName)) {
     indianStroke(ctx, dst, t, v, kitName, lane);
+    return;
+  }
+  if (WORLD_KIT_SET.has(kitName)) {
+    worldStroke(ctx, dst, t, v, kitName, lane);
     return;
   }
   const kit = KITS[kitName] || KITS.lofi;

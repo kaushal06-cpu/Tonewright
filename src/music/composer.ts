@@ -889,8 +889,14 @@ export function generateSong(
     }
   }
 
-  // FX transitions
-  if (style.fx.length) {
+  // FX transitions (suppressed in Original Only mode for pure cultural, acoustic, and drumless arrangements)
+  const suppressFx =
+    !spec.mixModern &&
+    (style.indian ||
+      spec.kit === 'damru' ||
+      spec.genre === 'classical' ||
+      spec.explicitLayers?.drums === false);
+  if (style.fx.length && !suppressFx) {
     sections.forEach((sec, i) => {
       const next = sections[i + 1];
       const start = sec.start * 16;

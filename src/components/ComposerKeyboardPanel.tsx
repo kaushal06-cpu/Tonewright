@@ -1,22 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Circle,
   ClipboardPaste,
   Copy,
   Disc,
+  Download,
+  Music,
   Piano,
   Play,
   Plus,
+  Search,
   Send,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
+import { renderSoloNotesOffline, type SoloOfflineRenderNote } from '../audio/engine';
 import { diatonicChordsForSpec } from '../music/composer';
+import { buildSoloMidi, encodeWav } from '../music/exportUtils';
+import {
+  findInstrumentItem,
+  INSTRUMENT_CATEGORY_TABS,
+  STUDIO_INSTRUMENTS,
+  type InstrumentStudioCategory,
+} from '../music/instrumentCatalog';
 import {
   formatNotesToString,
   parsePastedNotes,
   SAMPLE_PASTE_MELODIES,
 } from '../music/noteParser';
+import { slug } from '../music/promptParser';
+import { PATCH_LABEL } from '../music/styles';
 import { clamp, midiToName, mod12, NOTE_NAMES, SCALES, voiceChord } from '../music/theory';
 import type { ChordInfo, CompositionSpec, ManualNoteEdit } from '../types/music';
 
@@ -30,6 +46,7 @@ export interface RecordedTakeNote {
 interface ComposerKeyboardPanelProps {
   spec: CompositionSpec;
   activeTrack: ManualNoteEdit['track'];
+  eq?: { bass: number; mid: number; treble: number };
   playing: boolean;
   getCurrentStep: () => number;
   totalSteps: number;
@@ -42,7 +59,7 @@ interface ComposerKeyboardPanelProps {
   onStartLiveNote: (keyId: string, patchName: string, midi: number, vel?: number) => void;
   onStopLiveNote: (keyId: string, sustainPedal?: boolean) => void;
   onReleaseSustain: () => void;
-  onAuditionNote: (track: ManualNoteEdit['track'] | 'piano', midi: number, durSteps: number, vel: number) => void;
+  onAuditionNote: (target: string, midi: number, durSteps: number, vel: number) => void;
   onAuditionChord: (patchOverride: string | null, midis: number[], durSteps: number, vel: number) => void;
   onRecordNotes: (track: ManualNoteEdit['track'], notes: RecordedTakeNote[]) => void;
   onAppendProgressionDegree: (deg: number, chordName: string) => void;
@@ -62,16 +79,34 @@ const QUANTIZE_OPTIONS: { label: string; steps: number }[] = [
   { label: '1/4', steps: 4 },
 ];
 
-// Two playable octaves via QWERTY centered inside our 3-octave keyboard (middle C4..B5 at default baseOctave=3)
-const LOWER_KEYS = ['z', 's', 'x', 'd', 'c', 'v', 'g', 'b', 'h', 'n', 'j', 'm'];
-const UPPER_KEYS = ['q', '2', 'w', '3', 'e', 'r', '5', 't', '6', 'y', '7', 'u'];
-const TOP_KEY = 'i';
+// Full 37-key (3-octave C3..C6 at default range) non-conflicting QWERTY mapping
+const SEMITONE_TO_QWERTY: Record<number, string> = {
+  // Lower octave (C3..B3 at default range)
+  0: 'a', 1: '1', 2: 's', 3: '2', 4: 'd', 5: 'f', 6: '3', 7: 'g', 8: '4', 9: 'h', 10: '5', 11: 'j',
+  // Middle octave (C4..B4 at default range; M triggers B4)
+  12: 'z', 13: '6', 14: 'x', 15: '7', 16: 'c', 17: 'v', 18: '8', 19: 'b', 20: '9', 21: 'n', 22: '0', 23: 'm',
+  // Upper octave + top C (C5..C6 at default range)
+  24: 'q', 25: 'o', 26: 'w', 27: 'p', 28: 'e', 29: 'r', 30: ',', 31: 't', 32: '.', 33: 'y', 34: '/', 35: 'u', 36: 'i',
+};
 
 const BLACK_SEMITONES = new Set([1, 3, 6, 8, 10]);
+
+function triggerBlobDownload(bytes: Uint8Array, mime: string, filename: string) {
+  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
 
 export function ComposerKeyboardPanel({
   spec,
   activeTrack,
+  eq,
   playing,
   getCurrentStep,
   totalSteps,
@@ -92,7 +127,12 @@ export function ComposerKeyboardPanel({
 }: ComposerKeyboardPanelProps) {
   const [baseOctave, setBaseOctave] = useState(3); // 3 => C3..C6 (37 keys)
   const [quantizeSteps, setQuantizeSteps] = useState(2);
-  const [instrumentMode, setInstrumentMode] = useState<'piano' | 'track'>('piano');
+  const [instrumentMode, setInstrumentMode] = useState<'studio' | 'track'>('studio');
+  const [selectedInstrumentId, setSelectedInstrumentId] = useState('piano');
+  const [browserOpen, setBrowserOpen] = useState(true);
+  const [browserCategory, setBrowserCategory] = useState<InstrumentStudioCategory>('all');
+  const [instrumentQuery, setInstrumentQuery] = useState('');
+  const [exportingKind, setExportingKind] = useState<'none' | 'take-wav' | 'pasted-wav'>('none');
   const [sustainPedal, setSustainPedal] = useState(false);
   const [scaleFilter, setScaleFilter] = useState(false);
 
@@ -130,11 +170,30 @@ export function ComposerKeyboardPanel({
 
   const autoTimersRef = useRef<number[]>([]);
 
+  const selectedInstrument = useMemo(
+    () => findInstrumentItem(selectedInstrumentId) || STUDIO_INSTRUMENTS[0],
+    [selectedInstrumentId]
+  );
+
   const activeSoundPatch =
-    instrumentMode === 'piano' ? 'piano' : spec.patches[activeTrack] || 'piano';
+    instrumentMode === 'studio' ? selectedInstrument.patchId : spec.patches[activeTrack] || 'piano';
+
+  const activeInstrumentDisplayName =
+    instrumentMode === 'studio'
+      ? selectedInstrument.name
+      : PATCH_LABEL[activeSoundPatch] || activeSoundPatch;
+
+  const filteredInstruments = useMemo(() => {
+    const q = instrumentQuery.trim().toLowerCase();
+    return STUDIO_INSTRUMENTS.filter((item) => {
+      if (browserCategory !== 'all' && item.category !== browserCategory) return false;
+      if (!q) return true;
+      const hay = `${item.name} ${item.family} ${item.origin} ${item.patchId} ${item.aliases || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [browserCategory, instrumentQuery]);
 
   const baseMidi = clamp((baseOctave + 1) * 12, 24, 60); // C3 = 48 when baseOctave=3
-  const qwertyBaseMidi = baseMidi + 12; // Middle octave C4 when baseOctave=3
 
   const scaleSet = useMemo(() => {
     const sc = SCALES[spec.scale] || SCALES.minor;
@@ -150,15 +209,8 @@ export function ComposerKeyboardPanel({
       const pc = mod12(midi);
       const isBlack = BLACK_SEMITONES.has(pc);
       const inScale = scaleSet.has(pc);
-      const qwertyOffset = midi - qwertyBaseMidi;
-      let qwerty = '';
-      if (qwertyOffset >= 0 && qwertyOffset < 12) {
-        qwerty = LOWER_KEYS[qwertyOffset].toUpperCase();
-      } else if (qwertyOffset >= 12 && qwertyOffset < 24) {
-        qwerty = UPPER_KEYS[qwertyOffset - 12].toUpperCase();
-      } else if (qwertyOffset === 24) {
-        qwerty = TOP_KEY.toUpperCase();
-      }
+      const mapped = SEMITONE_TO_QWERTY[i];
+      const qwerty = mapped ? mapped.toUpperCase() : '';
       return {
         midi,
         pc,
@@ -168,7 +220,7 @@ export function ComposerKeyboardPanel({
         qwerty,
       };
     });
-  }, [baseMidi, qwertyBaseMidi, scaleSet]);
+  }, [baseMidi, scaleSet]);
 
   const whiteKeys = useMemo(() => keys.filter((k) => !k.isBlack), [keys]);
   const blackKeys = useMemo(() => {
@@ -372,19 +424,19 @@ export function ComposerKeyboardPanel({
           step: Math.max(0, n.step - minStep),
         }));
         onChangeRecordedTake(normalized);
-        onToast(`Captured ${normalized.length} recorded piano notes`);
+        onToast(`Captured ${normalized.length} ${activeInstrumentDisplayName} notes`);
       } else {
         onToast('No notes recorded in that take.');
       }
     }
-  }, [isRecording, playing, finalizeOpenRecordedNote, onChangeRecordedTake, onToast]);
+  }, [isRecording, playing, finalizeOpenRecordedNote, onChangeRecordedTake, onToast, activeInstrumentDisplayName]);
 
   const triggerChordPad = useCallback(
     (ch: ChordInfo & { roman: string }) => {
       const center = activeTrack === 'bass' ? 42 : 60;
       const voiced = voiceChord(ch.ints, ch.rootPc, center, null);
       flashMidisBriefly(voiced.notes, 280);
-      const patchOverride = instrumentMode === 'piano' ? 'piano' : null;
+      const patchOverride = instrumentMode === 'studio' ? activeSoundPatch : null;
       onAuditionChord(patchOverride, voiced.notes, Math.max(4, quantizeSteps * 2), 0.72);
 
       if (isRecordingRef.current) {
@@ -420,6 +472,7 @@ export function ComposerKeyboardPanel({
       activeTrack,
       flashMidisBriefly,
       instrumentMode,
+      activeSoundPatch,
       onAuditionChord,
       quantizeSteps,
       playing,
@@ -441,8 +494,7 @@ export function ComposerKeyboardPanel({
 
       const stepMs = (60 / (spec.bpm * 4)) * 1000;
       const startStep = events[0].step;
-      const playSoundTarget: ManualNoteEdit['track'] | 'piano' =
-        instrumentMode === 'piano' ? 'piano' : activeTrack;
+      const playSoundTarget = instrumentMode === 'studio' ? activeSoundPatch : activeTrack;
 
       const midisAtStep = new Map<number, number[]>();
       for (const ev of events) {
@@ -485,7 +537,7 @@ export function ComposerKeyboardPanel({
       }, maxEndMs + 160);
       autoTimersRef.current.push(endId);
     },
-    [clearAutoPlayback, spec.bpm, instrumentMode, activeTrack, onAuditionNote]
+    [clearAutoPlayback, spec.bpm, instrumentMode, activeSoundPatch, activeTrack, onAuditionNote]
   );
 
   const handlePlayPastedNotes = useCallback(() => {
@@ -527,12 +579,12 @@ export function ComposerKeyboardPanel({
     );
   }, [autoPlayingKind, clearAutoPlayback, recordedTake, runAutoSequence]);
 
-  // QWERTY Piano Listener (including M, R, T when keys open, and Tab sustain pedal)
+  // QWERTY Piano Listener (covers all 37 keys C3..C6 including A-J, Z-M, Q-I, plus Tab sustain pedal)
   useEffect(() => {
     const keyMap = new Map<string, number>();
-    LOWER_KEYS.forEach((k, i) => keyMap.set(k, qwertyBaseMidi + i));
-    UPPER_KEYS.forEach((k, i) => keyMap.set(k, qwertyBaseMidi + 12 + i));
-    keyMap.set(TOP_KEY, qwertyBaseMidi + 24);
+    for (const [offsetStr, keyChar] of Object.entries(SEMITONE_TO_QWERTY)) {
+      keyMap.set(keyChar, baseMidi + Number(offsetStr));
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -571,7 +623,7 @@ export function ComposerKeyboardPanel({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [qwertyBaseMidi, pressKeyDown, releaseKeyUp, onReleaseSustain]);
+  }, [baseMidi, pressKeyDown, releaseKeyUp, onReleaseSustain]);
 
   const handleEnableMidi = async () => {
     if (!midiSupported || midiConnected) return;
@@ -619,6 +671,47 @@ export function ComposerKeyboardPanel({
     [recordedTake, quantizeSteps]
   );
 
+  const flatPastedNotes: SoloOfflineRenderNote[] = useMemo(() => {
+    const out: SoloOfflineRenderNote[] = [];
+    for (const ev of parsedPastedEvents) {
+      for (const m of ev.midis) {
+        out.push({ step: ev.step, midi: m, durSteps: ev.durSteps, vel: ev.vel });
+      }
+    }
+    return out;
+  }, [parsedPastedEvents]);
+
+  const handleDownloadSoloWav = async (kind: 'take' | 'pasted') => {
+    const notes = kind === 'take' ? recordedTake : flatPastedNotes;
+    if (!notes.length || exportingKind !== 'none') return;
+    setExportingKind(kind === 'take' ? 'take-wav' : 'pasted-wav');
+    try {
+      const buf = await renderSoloNotesOffline({
+        notes,
+        patchName: activeSoundPatch,
+        bpm: spec.bpm,
+        eq,
+      });
+      const { bytes } = encodeWav(buf, true);
+      const baseName = slug(activeInstrumentDisplayName || activeSoundPatch) || 'instrument';
+      triggerBlobDownload(bytes, 'audio/wav', `${baseName}-${kind}.wav`);
+      onToast(`Downloaded ${activeInstrumentDisplayName} WAV`);
+    } catch (err: unknown) {
+      onToast(err instanceof Error ? err.message : 'Instrument WAV export failed');
+    } finally {
+      setExportingKind('none');
+    }
+  };
+
+  const handleDownloadSoloMidi = (kind: 'take' | 'pasted') => {
+    const notes = kind === 'take' ? recordedTake : flatPastedNotes;
+    if (!notes.length) return;
+    const midiBytes = buildSoloMidi(notes, spec.bpm);
+    const baseName = slug(activeInstrumentDisplayName || activeSoundPatch) || 'instrument';
+    triggerBlobDownload(midiBytes, 'audio/midi', `${baseName}-${kind}.mid`);
+    onToast(`Downloaded ${activeInstrumentDisplayName} MIDI`);
+  };
+
   return (
     <div
       data-testid="composer-keyboard-panel"
@@ -632,6 +725,28 @@ export function ComposerKeyboardPanel({
             <span>Studio Keys &amp; Chords</span>
           </div>
 
+          <button
+            type="button"
+            data-testid="instrument-browser-toggle"
+            aria-expanded={browserOpen}
+            onClick={() => setBrowserOpen((o) => !o)}
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+              browserOpen
+                ? 'bg-[var(--tw-accent-soft)] border-[var(--tw-accent)] text-[var(--tw-accent)]'
+                : 'border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-[var(--tw-fg)] hover:border-[var(--tw-accent)]'
+            }`}
+          >
+            <Music className="w-3.5 h-3.5" />
+            <span className="max-w-[180px] truncate" data-testid="active-studio-instrument-name">
+              {selectedInstrument.name}
+            </span>
+            {browserOpen ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
+
           <div
             role="group"
             aria-label="Keyboard sound"
@@ -639,15 +754,15 @@ export function ComposerKeyboardPanel({
           >
             <button
               type="button"
-              data-testid="sound-grand-piano-btn"
-              onClick={() => setInstrumentMode('piano')}
+              data-testid="sound-studio-instrument-btn"
+              onClick={() => setInstrumentMode('studio')}
               className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
-                instrumentMode === 'piano'
+                instrumentMode === 'studio'
                   ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
                   : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
               }`}
             >
-              Grand Piano
+              Chosen Instrument
             </button>
             <button
               type="button"
@@ -771,7 +886,7 @@ export function ComposerKeyboardPanel({
             )}
             {isRecording
               ? `Stop Rec (${liveRecCount} · ${recSeconds}s)`
-              : 'Record Piano'}
+              : 'Record'}
           </button>
 
           {midiSupported && (
@@ -790,6 +905,102 @@ export function ComposerKeyboardPanel({
         </div>
       </div>
 
+      {/* All-Instruments Studio Browser (Indian Tantu/Sushir/Avanaddha/Ghana/Modern + Global Families) */}
+      {browserOpen && (
+        <div
+          data-testid="instrument-browser-panel"
+          className="rounded-lg border border-[var(--tw-line)] bg-[var(--tw-panel)] p-3 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-3.5 h-3.5 text-[var(--tw-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="instrument-search-input"
+                aria-label="Search all instruments"
+                value={instrumentQuery}
+                onChange={(e) => setInstrumentQuery(e.target.value)}
+                placeholder="Search any Indian or global instrument (Sitar, Damru, Tabla, Bansuri, Sarangi, Piano, Theremin, Kora...)"
+                className="w-full h-8 pl-8 pr-7 rounded-md bg-[var(--tw-bg)] border border-[var(--tw-line2)] text-xs text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:border-[var(--tw-accent)] focus:outline-none"
+              />
+              {instrumentQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear instrument search"
+                  onClick={() => setInstrumentQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--tw-muted)] hover:text-[var(--tw-fg)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <span className="font-mono-tab text-[11px] text-[var(--tw-muted)] whitespace-nowrap">
+              Playing: <strong className="text-[var(--tw-accent)]">{activeInstrumentDisplayName}</strong> ({filteredInstruments.length} shown)
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {INSTRUMENT_CATEGORY_TABS.map((tab) => {
+              const active = browserCategory === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`instrument-cat-${tab.id}`}
+                  onClick={() => setBrowserCategory(tab.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                      : 'bg-[var(--tw-panel2)] border border-[var(--tw-line)] text-[var(--tw-fg2)] hover:border-[var(--tw-accent)] hover:text-[var(--tw-fg)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {filteredInstruments.length === 0 ? (
+            <p className="text-xs text-[var(--tw-muted)] py-2">
+              No matching instruments found — try clearing your search or switching to All Instruments.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5 max-h-44 overflow-y-auto pr-1">
+              {filteredInstruments.map((item) => {
+                const isSelected = instrumentMode === 'studio' && selectedInstrument.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`instrument-option-${item.id}`}
+                    title={`${item.name} — ${item.family} (${item.origin})`}
+                    onClick={() => {
+                      setSelectedInstrumentId(item.id);
+                      setInstrumentMode('studio');
+                      flashMidisBriefly([60], 220);
+                      onAuditionNote(item.patchId, 60, 2, 0.78);
+                    }}
+                    className={`text-left px-2.5 py-1.5 rounded-md border transition-colors min-w-0 ${
+                      isSelected
+                        ? 'bg-[var(--tw-accent-soft)] border-[var(--tw-accent)] text-[var(--tw-fg)]'
+                        : 'bg-[var(--tw-panel2)] border-[var(--tw-line)] text-[var(--tw-fg2)] hover:border-[var(--tw-accent)] hover:text-[var(--tw-fg)]'
+                    }`}
+                  >
+                    <span className="block text-[11px] font-semibold truncate text-[var(--tw-fg)]">
+                      {item.name}
+                    </span>
+                    <span className="block font-mono-tab text-[10px] truncate text-[var(--tw-muted)]">
+                      {item.family} · {item.origin}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Recorded Take Workbench */}
       {(isRecording || recordedTake.length > 0) && (
         <div
@@ -799,8 +1010,8 @@ export function ComposerKeyboardPanel({
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-xs font-semibold text-[var(--tw-fg)]">
               {isRecording
-                ? `Recording live take… ${liveRecCount} note${liveRecCount === 1 ? '' : 's'} captured`
-                : `Recorded Take (${recordedTake.length} notes)`}
+                ? `Recording live take (${activeInstrumentDisplayName})… ${liveRecCount} note${liveRecCount === 1 ? '' : 's'} captured`
+                : `Recorded Take (${recordedTake.length} notes · ${activeInstrumentDisplayName})`}
             </p>
             {!isRecording && formattedTakeText && (
               <p
@@ -832,6 +1043,27 @@ export function ComposerKeyboardPanel({
                     Play Take
                   </>
                 )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="download-take-wav-btn"
+                disabled={exportingKind !== 'none'}
+                onClick={() => void handleDownloadSoloWav('take')}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--tw-line2)] bg-[var(--tw-bg)] text-[11px] font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" />
+                {exportingKind === 'take-wav' ? 'Rendering...' : 'Download WAV'}
+              </button>
+
+              <button
+                type="button"
+                data-testid="download-take-midi-btn"
+                onClick={() => handleDownloadSoloMidi('take')}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--tw-line2)] bg-[var(--tw-bg)] text-[11px] font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" />
+                MIDI
               </button>
 
               <button
@@ -920,10 +1152,11 @@ export function ComposerKeyboardPanel({
       <div className="space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-tab text-[var(--tw-muted)]">
           <span>
-            Press &amp; hold keys with mouse or keyboard (middle octave{' '}
+            Press &amp; hold keys with mouse or keyboard (low{' '}
+            <strong className="text-[var(--tw-fg2)]">A–J</strong>, middle{' '}
             <strong className="text-[var(--tw-fg2)]">Z–M</strong>, upper{' '}
-            <strong className="text-[var(--tw-fg2)]">Q–I</strong>, hold{' '}
-            <strong className="text-[var(--tw-fg2)]">Tab</strong> for sustain)
+            <strong className="text-[var(--tw-fg2)]">Q–I</strong>,{' '}
+            <strong className="text-[var(--tw-fg2)]">Tab</strong> sustain)
           </span>
           {(heldMidis.size > 0 || autoActiveMidis.size > 0 || songMidiSet.size > 0) && (
             <span data-testid="active-piano-notes-readout" className="text-[var(--tw-accent)] font-semibold">
@@ -1060,7 +1293,7 @@ export function ComposerKeyboardPanel({
         </div>
       </div>
 
-      {/* Paste Piano Notes & Auto-Click Player */}
+      {/* Paste Instrument Notes & Auto-Click Player */}
       <div
         data-testid="paste-notes-panel"
         className="rounded-lg border border-[var(--tw-line)] bg-[var(--tw-panel)] p-3 space-y-2.5"
@@ -1068,7 +1301,7 @@ export function ComposerKeyboardPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <span className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-fg)] font-semibold">
-              Paste Piano Notes (Auto-Clicks Keys &amp; Plays Grand Piano)
+              Paste Notes (Auto-Clicks Keys &amp; Plays {activeInstrumentDisplayName})
             </span>
             <p className="text-[11px] text-[var(--tw-muted)]">
               Accepts note names (C4 D4 E4), chords (C4+E4+G4), durations (:1/8 :1/4 :1/2), rests (-), MIDI (60 64), or Sargam (Sa Re Ga Ma).
@@ -1095,7 +1328,7 @@ export function ComposerKeyboardPanel({
         <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-start">
           <textarea
             data-testid="paste-notes-input"
-            aria-label="Paste piano notes"
+            aria-label="Paste instrument notes"
             rows={2}
             value={pastedNotesText}
             onChange={(e) => {
@@ -1149,17 +1382,33 @@ export function ComposerKeyboardPanel({
 
             <button
               type="button"
+              data-testid="download-pasted-wav-btn"
+              disabled={!flatPastedNotes.length || exportingKind !== 'none'}
+              onClick={() => void handleDownloadSoloWav('pasted')}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] disabled:opacity-45 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exportingKind === 'pasted-wav' ? 'Rendering...' : 'Download WAV'}
+            </button>
+
+            <button
+              type="button"
+              data-testid="download-pasted-midi-btn"
+              disabled={!flatPastedNotes.length}
+              onClick={() => handleDownloadSoloMidi('pasted')}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] disabled:opacity-45 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              MIDI
+            </button>
+
+            <button
+              type="button"
               data-testid="commit-pasted-notes-btn"
               disabled={!parsedPastedEvents.length}
               onClick={() => {
-                const flat: RecordedTakeNote[] = [];
-                for (const ev of parsedPastedEvents) {
-                  for (const m of ev.midis) {
-                    flat.push({ step: ev.step, midi: m, durSteps: ev.durSteps, vel: ev.vel });
-                  }
-                }
-                onRecordNotes(activeTrack, flat);
-                onToast(`Added ${flat.length} pasted notes to ${activeTrack}`);
+                onRecordNotes(activeTrack, flatPastedNotes);
+                onToast(`Added ${flatPastedNotes.length} pasted notes to ${activeTrack}`);
               }}
               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] disabled:opacity-45 whitespace-nowrap"
             >
@@ -1194,8 +1443,7 @@ export function ComposerKeyboardPanel({
                   type="button"
                   onClick={() => {
                     flashMidisBriefly(ev.midis, 260);
-                    const target: ManualNoteEdit['track'] | 'piano' =
-                      instrumentMode === 'piano' ? 'piano' : activeTrack;
+                    const target = instrumentMode === 'studio' ? activeSoundPatch : activeTrack;
                     for (const m of ev.midis) onAuditionNote(target, m, ev.durSteps, ev.vel);
                   }}
                   className={`px-2 py-0.5 rounded font-mono-tab text-[11px] border transition-colors ${

@@ -241,13 +241,59 @@ test('generateSong renders exactMelody fidelity and suppresses pitch glides on p
     'Brass/piano lead should never emit unstable pitch bends'
   );
 
-  // Solo damru focuses audio cleanly on drums without unrelated Western bass/chords
-  const damru = parsePrompt('damru');
+  // Solo damru focuses audio cleanly on drums without unrelated Western bass/chords or synthetic FX
+  const damru = parsePrompt('shivji damru', { mixModern: false });
   const damruSong = generateSong(damru, 'damru-seed');
   assert.ok(damruSong.tracks.drums.length > 0, 'Damru should emit drum percussion events');
   assert.equal(damruSong.tracks.bass.length, 0, 'Solo damru should mute unrelated bass');
   assert.equal(damruSong.tracks.chords.length, 0, 'Solo damru should mute unrelated Western chords');
+  assert.equal(damruSong.tracks.fx.length, 0, 'Pure devotional damru should omit electronic FX sweeps');
+
+  // Sitar relaxation omits synthetic drums/bass/FX sweeps in Original Only mode
+  const sitarRelax = parsePrompt('sitar for deep and mental relaxation', { mixModern: false });
+  const sitarSong = generateSong(sitarRelax, 'sitar-seed');
+  assert.ok(sitarSong.tracks.lead.length > 0, 'Sitar relaxation should generate sitar melody');
+  assert.equal(sitarSong.tracks.drums.length, 0, 'Sitar relaxation should omit drums in Original Only mode');
+  assert.equal(sitarSong.tracks.bass.length, 0, 'Sitar relaxation should omit synthetic bass in Original Only mode');
+  assert.equal(sitarSong.tracks.fx.length, 0, 'Sitar relaxation should omit noise FX sweeps');
 });
 
+import { INSTRUMENT_CATEGORY_TABS, STUDIO_INSTRUMENTS, findInstrumentItem } from './instrumentCatalog';
+import { buildSoloMidi } from './exportUtils';
+import { PATCH_LABEL } from './styles';
+import { PATCHES } from '../audio/patches';
 
+test('STUDIO_INSTRUMENTS covers all Indian & Global categories with valid synthesizer patches', () => {
+  assert.ok(STUDIO_INSTRUMENTS.length >= 100, `Expected 100+ studio instruments, got ${STUDIO_INSTRUMENTS.length}`);
+  const categories = new Set(STUDIO_INSTRUMENTS.map((item) => item.category));
+  for (const tab of INSTRUMENT_CATEGORY_TABS) {
+    if (tab.id !== 'all') {
+      assert.ok(categories.has(tab.id), `Missing instruments for category ${tab.id}`);
+    }
+  }
+  for (const item of STUDIO_INSTRUMENTS) {
+    assert.ok(PATCH_LABEL[item.patchId], `Missing PATCH_LABEL for ${item.id} (${item.patchId})`);
+    assert.ok(PATCHES[item.patchId], `Missing audio synth PATCHES[${item.patchId}] for ${item.id}`);
+  }
+  const requiredNames = ['Surbahar', 'Mohan Veena', 'Tabla', 'Damru', 'Mridangam', 'Ghatam', 'Theremin', 'Clavinet', 'Duduk', 'Gamelan', 'Oud', 'Kora'];
+  for (const req of requiredNames) {
+    assert.ok(
+      STUDIO_INSTRUMENTS.some((i) => i.name.toLowerCase().includes(req.toLowerCase())),
+      `Expected catalog to include ${req}`
+    );
+  }
+  assert.equal(findInstrumentItem('tabla')?.patchId, 'tabla');
+});
 
+test('buildSoloMidi encodes valid MThd MIDI header and tempo track for solo instrument notes', () => {
+  const bytes = buildSoloMidi(
+    [
+      { step: 0, midi: 60, durSteps: 2, vel: 0.8 },
+      { step: 2, midi: 64, durSteps: 2, vel: 0.85 },
+      { step: 4, midi: 67, durSteps: 4, vel: 0.9 },
+    ],
+    108
+  );
+  assert.equal(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), 'MThd');
+  assert.ok(bytes.length > 40);
+});
