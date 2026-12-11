@@ -1,0 +1,928 @@
+import type {
+  ChordQuality,
+  CompositionSpec,
+  CustomDrumPattern,
+  GenreId,
+  InstrumentLayerId,
+  LeadPhraseNote,
+  ScaleId,
+  SectionLayerOverride,
+  SectionType,
+  TextureId,
+} from '../types/music';
+import {
+  EXAMPLE_PROMPTS,
+  KIT_LABEL,
+  LENGTHS,
+  PATCH_LABEL,
+  PATCH_OPTIONS,
+  STYLE_ORDER,
+  STYLES,
+  TEXTURES,
+} from './styles';
+import {
+  clamp,
+  hashStr,
+  makeRng,
+  mod12,
+  NOTE_NAMES,
+  SCALE_LABEL,
+  SCALES,
+} from './theory';
+
+const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
+  neosoul: [
+    [/neo-?soul|r&b|rnb|soulful groove|j ?dilla soul|erykah|robert glasper/, 7],
+    [/rhodes|pocket drums|vocal hum|brass swell|lush chord/, 2.5],
+  ],
+  lofi: [
+    [/lo-?fi|chillhop|jazz-?hop/, 5],
+    [/study|studying|homework|focus/, 2.5],
+    [/cozy|cosy|chill\b|chilled|laid-?back/, 2],
+    [/bedroom|vinyl|crackle|cassette/, 2],
+    [/coffee|rainy|rain\b|lazy|sunday/, 1],
+  ],
+  house: [
+    [/\bhouse\b/, 5],
+    [/deep house|tropical house/, 3],
+    [/\bclub\b|dancefloor|dance floor/, 2.5],
+    [/disco|funky house|four-on-the-floor/, 3],
+    [/\bdance\b|groove|party|bounce|bouncy/, 1.5],
+  ],
+  techno: [
+    [/techno/, 6],
+    [/warehouse|berlin|industrial|rave\b/, 3],
+    [/hypnotic|minimal|underground/, 2],
+  ],
+  synthwave: [
+    [/synth-?wave|retro-?wave|outrun|vapor-?wave/, 6],
+    [/\b80'?s\b|eighties|neon|miami|cyberpunk/, 3],
+    [/night drive|nightdrive|night-drive|blade runner|stranger things|retro/, 3],
+  ],
+  ambient: [
+    [/ambient|soundscape/, 6],
+    [/\bdrone\b/, 3],
+    [/meditat|sleep|yoga|\bspa\b|healing|mindful/, 3.5],
+    [/ethereal|floating|float\b|drift|atmospher/, 2.5],
+    [/cosmos|cosmic|galaxy|nebula|space\b|stars?\b/, 2.2],
+  ],
+  cinematic: [
+    [/cinematic|trailer|orchestral|film score|movie/, 5],
+    [/epic|heroic|triumph|battle|saga|adventure|fantasy|dragon/, 3],
+    [/zimmer|soundtrack|score\b/, 4],
+    [/dramatic|suspense|tension|medieval|war\b|legend/, 2],
+  ],
+  jazz: [
+    [/jazz|bebop|swing\b|waltz/, 6],
+    [/lounge|speakeasy|smoky|noir|saxophone|\bsax\b|trumpet/, 3],
+    [/caf[eé]|late night|blues/, 2],
+  ],
+  bossa: [
+    [/bossa|bossa nova|samba|brazilian|rio|ipanema/, 7],
+    [/nylon guitar|clave/, 2.5],
+  ],
+  afrobeat: [
+    [/afrobeat|afrobeats|amapiano|afropop|lagos|log drum|highlife/, 7],
+    [/kalimba|west african|groove pocket/, 2.5],
+  ],
+  trap: [
+    [/\btrap\b|drill|phonk/, 6],
+    [/\b808s?\b|rap\b|atlanta/, 2.8],
+    [/hype|aggressive|dark rap/, 1.5],
+  ],
+  boombap: [
+    [/boom-?bap/, 7],
+    [/90'?s hip-?hop|golden era|old-?school|dilla|doom\b/, 4.5],
+    [/hip-?hop/, 2.5],
+  ],
+  dnb: [
+    [/drum.?(and|n|&).?bass|\bdnb\b|d&b|jungle|neurofunk/, 7],
+    [/liquid|breakbeat|174/, 3],
+  ],
+  pop: [
+    [/\bpop\b|dance-?pop|k-?pop|kpop/, 5],
+    [/catchy|radio|sing-?along|anthem|feel-?good/, 3],
+    [/upbeat|happy|bright|sunny|cheerful/, 1.2],
+  ],
+  chiptune: [
+    [/chip-?tune|8-?bit|16-?bit|chip\b/, 7],
+    [/video game|retro game|game ?boy|\bnes\b|arcade|boss fight|platformer|pixel|nintendo/, 4],
+  ],
+  classical: [
+    [/classical|sonata|baroque|nocturne|etude|concerto|minuet|symphon|chamber/, 6],
+    [/bach|mozart|chopin|beethoven|debussy|satie|liszt|vivaldi|schubert/, 5],
+    [/solo piano|string quartet|romantic era|piano ballad/, 3.5],
+  ],
+  trance: [
+    [/trance/, 7],
+    [/uplifting|euphori|festival|progressive|psy\b/, 3],
+    [/\bedm\b|tiesto|armin/, 2],
+  ],
+  hindustani: [
+    [/hindustani|north indian|indian classical|dhrupad|khayal|thumri|ghazal|bhajan|qawwali|jugalbandi/, 9],
+    [/\braa?ga\b|\balap\b|\bgat\b|jhala|teental|teen ?taal|tintal|keherwa|dadra/, 6],
+    [/tanpura|tambura|tamboura/, 4],
+    [/sitar|sarod|tabla|bansuri|shehnai|sarangi|santoor|santur|swarmandal|harmonium|pakhawaj|esraj|dilruba|dholak/, 3],
+  ],
+  carnatic: [
+    [/carnatic|karnatic|south indian|thyagaraja|tyagaraja|kriti|varnam|bharatanatyam|tillana/, 9],
+    [/mridangam|ghatam|kanjira|nadaswaram|nadhaswaram|\bveena\b|\bvina\b|chitravina|gotuvadyam|morsing/, 3],
+    [/kalyani|mayamalavagowla|hanumatodi|kharaharapriya|harikambhoji|shankarabharanam|natabhairavi|mohanam|hamsadhwani/, 5],
+  ],
+};
+
+const RAGA_SCALES: [RegExp, ScaleId][] = [
+  [/yaman|kalyani|kalyan\b|mechakalyani/, 'lydian'],
+  [/bhairavi|hanumatodi/, 'phrygian'],
+  [/bhairav\b|mayamalavagowla/, 'bhairav'],
+  [/\btodi\b|miyan ki todi/, 'todi'],
+  [/purvi|poorvi|puriya|marwa/, 'purvi'],
+  [/\bkafi\b|kharaharapriya|bageshri/, 'dorian'],
+  [/khamaj|harikambhoji|\bdesh\b/, 'mixolydian'],
+  [/asavari|natabhairavi|malkauns|darbari|jaunpuri/, 'minor'],
+  [/bilawal|shankarabharanam|bhoopali|bhupali|hamsadhwani|mohanam|alhaiya/, 'major'],
+];
+
+const KIT_WORDS: [RegExp, string][] = [
+  [/tabla|\bbayan\b|\bdayan\b|teental|teen ?taal|tintal/, 'tabla'],
+  [/pakhawaj|pakhavaj/, 'pakhawaj'],
+  [/mridangam|mrudangam|mridanga/, 'mridangam'],
+  [/dholak|dholki|\bdhol\b/, 'dholak'],
+  [/ghatam|\bghada\b/, 'ghatam'],
+  [/kanjira|ganjira/, 'kanjira'],
+  [/manjira|manjeera|jhanj|finger cymbals/, 'manjira'],
+  [/khartal|kartal|chimta/, 'khartal'],
+  [/brush(?:es)?|brush kit/, 'jazz'],
+  [/taiko|orchestral drums/, 'cinema'],
+];
+
+const MOOD_WORDS: Record<string, RegExp> = {
+  happy: /happy|joy|cheer|sunny|bright|upbeat|\bfun\b|playful|celebrat|positive|summer|bouncy|feel-?good|optimis|hopeful/,
+  sad: /\bsad|melanchol|nostalg|lonely|heartbreak|sorrow|\bcry|\bblue\b|rainy|grief|bittersweet|wistful|longing|somber|tear|regret/,
+  dark: /dark|ominous|sinister|evil|horror|creep|eerie|haunt|menac|villain|gothic|brood|tense|tension|dread|grim|noir|doom|shadow|night\b|midnight|thriller/,
+  dreamy: /dream|ethereal|floaty|float\b|hazy|shimmer|airy|celestial|heaven|magic|whimsic|fairy|twinkl|cloud|sunrise|stars?\b/,
+  epic: /epic|heroic|triumph|powerful|grand|majestic|mighty|legendary|victory|glorious|boss|battle/,
+  calm: /calm|peace|relax|serene|tranquil|sooth|quiet|sleep|meditat|gentle|soft\b|slow|lullaby|cozy|cosy|study/,
+  energetic: /energ|intense|hype|aggress|\bfast|driving|pump|workout|gym|\brun|racing|fierce|wild|explosive|rage|angry|battle|party|rave|banger|chase/,
+  romantic: /romantic|love|tender|sensual|intimate|candle|wedding|date night|warm/,
+  mysterious: /mysterious|mystery|secret|spooky|enigma|strange|curious|detective|investigat|puzzle/,
+  funky: /funk|groov|swagger|bounc|disco|slap|pocket/,
+};
+
+const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | 'lead', string>>][] = [
+  [/electric piano|rhodes|wurli\w*|e-?piano/, { chords: 'epiano', lead: 'epiano' }],
+  [/kalimba|thumb piano/, { arp: 'kalimba', lead: 'kalimba' }],
+  [/\bpiano\b|\bkeys\b|keyboard|felted/, { chords: 'piano' }],
+  [/\borgan\b/, { chords: 'organ' }],
+  [/nylon|acoustic guitar|spanish guitar/, { chords: 'nylon', arp: 'nylon' }],
+  [/\bharp\b/, { arp: 'harp' }],
+  [/guitar|banjo|\blute\b|ukulele/, { arp: 'harp', chords: 'pluck' }],
+  [/\bstrings?\b|cello|orchestr\w*/, { pad: 'strings', chords: 'strings' }],
+  [/\bbells?\b|chime\w*|glock\w*|music box|celesta|xylophone/, { lead: 'bell', arp: 'bell' }],
+  [/flute|whistle|pan ?flute|ocarina|recorder/, { lead: 'flute' }],
+  [/saxophone|\bsax\b|tenor sax|alto sax/, { lead: 'sax' }],
+  [/\bbrass\b|\bhorns?\b|trumpet|trombone|flugel/, { pad: 'strings', lead: 'brass', chords: 'brass' }],
+  [/hum(ming)?|vocal hum|wordless vocal/, { lead: 'vocalhum', pad: 'choir' }],
+  [/choir|vocal\w*|voices?\b|chant\w*|angelic|choral/, { pad: 'choir' }],
+  [/\bsynths?\b|analog|\bsaws?\b/, { lead: 'sawlead' }],
+  [/fretless/, { bass: 'fretless' }],
+  [/\b808s?\b|sub[- ]?bass|bass[- ]?heavy|heavy bass|deep bass|booming/, { bass: 'sub808' }],
+  [/reese|wobbl\w+|growl\w*/, { bass: 'reese' }],
+  [/upright|double bass|walking bass|acoustic bass/, { bass: 'upright' }],
+  [/\bacid\b|\b303\b/, { bass: 'acid', lead: 'acid' }],
+  [/\bsitar\b/, { lead: 'sitar' }],
+  [/\bsarod\b/, { lead: 'sarod' }],
+  [/\b(veena|vina)\b|chitravina|gotuvadyam/, { lead: 'veena' }],
+  [/rudraveena/, { bass: 'rudraveena' }],
+  [/santoor|santur/, { lead: 'santoor' }],
+  [/swarmandal|surmandal/, { chords: 'swarmandal' }],
+  [/tanpura|tambura|tamboura/, { arp: 'tanpura' }],
+  [/bansuri|bamboo flute|indian flute|\bvenu\b/, { lead: 'bansuri' }],
+  [/shehnai|shahnai|shehnaai/, { lead: 'shehnai' }],
+  [/nadaswaram|nadhaswaram|nagaswaram/, { lead: 'nadaswaram' }],
+  [/sarangi/, { lead: 'sarangi' }],
+  [/esraj|dilruba|israj/, { lead: 'dilruba' }],
+  [/\bviolin\b|fiddle/, { lead: 'violin' }],
+  [/harmonium|reed organ/, { chords: 'harmonium', pad: 'harmonium' }],
+  [/shruti ?box|surpeti/, { pad: 'shrutibox' }],
+  [/jal ?tarang|jaltarang/, { arp: 'jaltarang' }],
+  [/morsing|jaw harp/, { arp: 'morsing' }],
+  [/mandolin/, { lead: 'mandolin' }],
+];
+
+const TEXTURE_WORDS: [RegExp, TextureId][] = [
+  [/rain|storm|thunder|drizzle|monsoon/, 'rain'],
+  [/vinyl|crackle|cassette|tape hiss|record player|tape patina/, 'vinyl'],
+  [/ocean|\bsea\b|waves|beach|shore|harbou?r|coast|surf/, 'ocean'],
+  [/wind|desert|mountain|winter|snow|arctic|forest|plains|canyon|altitude/, 'wind'],
+];
+
+const STOP_WORDS = new Set(
+  'about above after again all also and any are because been before being below between both but can could did does doing down during each few for from further had has have having her here him his how into its itself just like make made making more most music musical must need not now off once only other our out over own same she should some such than that the their them then there these they this those through too track song songs tune beat beats instrumental under until very want was were what when where which while who why will with would you your something someone feel feeling vibe vibes sound sounds style tempo bpm minor major key genre type kind sort play playing played create generate write give please need needs needed really quite pretty little bit lots lot much many get gets got use using used mix mixed theme background loop looping backing nice good great best new old high low'.split(
+    ' '
+  )
+);
+
+const ADJ_BY_MOOD: Record<string, string[]> = {
+  happy: ['Golden', 'Bright', 'Open', 'Sunlit'],
+  sad: ['Faded', 'Hollow', 'Slow', 'Quiet'],
+  dark: ['Black', 'Cold', 'Hollow', 'Last'],
+  dreamy: ['Soft', 'Glass', 'Pale', 'Floating'],
+  epic: ['Iron', 'Rising', 'Final', 'Burning'],
+  calm: ['Still', 'Soft', 'Quiet', 'Slow'],
+  energetic: ['Electric', 'Running', 'Wild', 'Fast'],
+  romantic: ['Warm', 'Gentle', 'Velvet', 'Amber'],
+  mysterious: ['Hidden', 'Strange', 'Veiled', 'Unlit'],
+  funky: ['Slick', 'Loose', 'Amber', 'Gold'],
+  none: ['Late', 'Open', 'Velvet', 'Clear'],
+};
+
+const NOUN_BY_STYLE: Record<GenreId, string[]> = {
+  neosoul: ['Pocket', 'Velvet', 'Midnight', 'Amber', 'Groove'],
+  lofi: ['Window', 'Evening', 'Notebook', 'Hours', 'Tea'],
+  house: ['Rooftop', 'Groove', 'Heat', 'Floor', 'Sunday'],
+  techno: ['Warehouse', 'Signal', 'Circuit', 'Basement', 'Pulse'],
+  synthwave: ['Highway', 'Skyline', 'Neon', 'Drive', 'Arcade'],
+  ambient: ['Drift', 'Horizon', 'Tides', 'Light', 'Hush'],
+  cinematic: ['Crown', 'Voyage', 'Siege', 'Dawn', 'Legacy'],
+  jazz: ['Corner', 'Lounge', 'Smoke', 'Hour', 'Booth'],
+  bossa: ['Terrace', 'Ipanema', 'Coast', 'Breeze', 'Shade'],
+  afrobeat: ['Pulse', 'Sun', 'Lagos', 'Rhythm', 'Glow'],
+  trap: ['Wave', 'Streets', 'Ghost', 'Nights', 'Smoke'],
+  boombap: ['Block', 'Crates', 'Tape', 'Stoop', 'Cipher'],
+  dnb: ['Current', 'Sunrise', 'Flow', 'Tide', 'Rush'],
+  pop: ['Summer', 'Spark', 'Echo', 'Heart', 'Story'],
+  chiptune: ['Quest', 'Level', 'Boss', 'Pixel', 'Castle'],
+  classical: ['Nocturne', 'Reverie', 'Etude', 'Prelude', 'Waltz'],
+  trance: ['Horizon', 'Euphoria', 'Skyline', 'Pulse', 'Ascent'],
+  hindustani: ['Raga', 'Dusk', 'Alap', 'Twilight', 'Sarovar'],
+  carnatic: ['Kriti', 'Kaveri', 'Sandhya', 'Tillana', 'Mangalam'],
+};
+
+// Multi-axis procedural prompt synthesizer for genuinely unlimited Surprise Me prompts
+const SURPRISE_PROFILES: {
+  mood: string[];
+  genre: string[];
+  bpmRange: [number, number];
+  scales: string[];
+  leads: string[];
+  chords: string[];
+  basses: string[];
+  drums: string[];
+  textures: string[];
+}[] = [
+  {
+    mood: ['Midnight', 'Intimate', 'Velvet', 'Smoky', 'Candlelit', 'Nostalgic', 'Sun-drenched'],
+    genre: ['neo-soul pocket groove', 'late-night jazz-hop', 'analog soul ballad', 'warm jazz lounge'],
+    bpmRange: [76, 104],
+    scales: ['D dorian', 'F minor', 'Eb major', 'G dorian', 'A minor', 'Db major'],
+    leads: ['tenor sax', 'vocal hums', 'warm brass swells', 'concert flute', 'Rhodes melody'],
+    chords: ['Rhodes electric piano 9th chords', 'felted grand piano', 'nylon acoustic guitar'],
+    basses: ['deep clean sub bass', 'fretless bass', 'upright walking bass'],
+    drums: ['soft swung pocket drums', 'brushed jazz kit', 'dusty boom-bap drums', 'no drums'],
+    textures: ['subtle vinyl warmth', 'gentle rain ambience', 'clean studio air'],
+  },
+  {
+    mood: ['Hypnotic', 'Euphoric', 'Driving', 'Neon-lit', 'Kinetic', 'Midnight'],
+    genre: ['deep progressive house', '80s analog synthwave', 'liquid drum & bass', 'Berlin melodic techno', 'uplifting trance'],
+    bpmRange: [108, 174],
+    scales: ['C minor', 'F# minor', 'E dorian', 'G minor', 'A harmonic minor', 'Bb major'],
+    leads: ['analog saw lead', 'warm studio brass', 'bell synth hook', 'supersaw anthem lead'],
+    chords: ['wide supersaw pads', 'warm pluck stabs', 'soul organ chords', 'glass synth chords'],
+    basses: ['rolling Reese bass', 'punchy synth pluck bass', 'clean sub-808 bass', 'warm 303 bassline'],
+    drums: ['four-on-the-floor club drums', 'crisp retro gated snare drums', 'breakbeat percussion'],
+    textures: ['crystal-clear mix', 'distant ocean breeze', 'subtle cassette warmth'],
+  },
+  {
+    mood: ['Coastal', 'Sunlit', 'Serene', 'Breezy', 'Bittersweet', 'Golden'],
+    genre: ['Rio twilight bossa nova', 'West African highlife afrobeats', 'acoustic chamber folk', 'floating Mediterranean ambient'],
+    bpmRange: [68, 128],
+    scales: ['F lydian', 'G major', 'C dorian', 'D mixolydian', 'E minor', 'Ab major'],
+    leads: ['concert flute', 'nylon guitar lead', 'mandolin melody', 'kalimba arpeggios', 'tenor sax'],
+    chords: ['nylon acoustic chords', 'warm Rhodes chords', 'concert harp arpeggios', 'chamber strings'],
+    basses: ['upright acoustic bass', 'fretless bass', 'pure sine sub'],
+    drums: ['gentle brushed percussion', 'crisp kalimba-pocket drums', 'drumless acoustic space'],
+    textures: ['ocean waves on the shore', 'mountain wind', 'clean open air'],
+  },
+  {
+    mood: ['Meditative', 'Sacred', 'Twilight', 'Monsoon', 'Resonant', 'Dawn'],
+    genre: ['Hindustani twilight raga', 'Carnatic classical kriti', 'symphonic film score', 'romantic piano nocturne'],
+    bpmRange: [56, 98],
+    scales: ['Raga Yaman', 'Raga Bhairav', 'Raga Bhairavi', 'Raga Kafi', 'Raga Todi', 'D minor', 'C# minor'],
+    leads: ['expressive sitar', 'bansuri bamboo flute', 'Saraswati veena', 'shehnai', 'sarod', 'solo piano', 'heroic horn & strings'],
+    chords: ['swarmandal harp', 'warm harmonium', 'chamber strings', 'felted piano'],
+    basses: ['deep rudra veena bass', 'pure sine drone bass'],
+    drums: ['tabla teental cycle', 'mridangam adi tala', 'thunderous taiko percussion', 'drumless meditation'],
+    textures: ['gentle monsoon rain', 'mountain wind', 'concert hall ambience'],
+  },
+];
+
+const SURPRISE_ARCS_CLIENT = [
+  'starting sparse and intimate before swelling into a lush full chorus',
+  'with tight rhythmic counterpoint and an expressive middle bridge',
+  'carried by unhurried phrasing and warm stereo depth',
+  'building gradually from delicate harmonics into a confident peak',
+  'anchoring an infectious groove with lyrical call-and-response motifs',
+];
+
+export function generateUnlimitedPrompt(recentPrompts: string[] = [], randFn: () => number = Math.random): string {
+  const recentSet = new Set([...EXAMPLE_PROMPTS, ...recentPrompts].map((s) => s.trim().toLowerCase()));
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(randFn() * arr.length)];
+
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const profile = pick(SURPRISE_PROFILES);
+    const mood = pick(profile.mood);
+    const genre = pick(profile.genre);
+    const bpm = Math.round(profile.bpmRange[0] + randFn() * (profile.bpmRange[1] - profile.bpmRange[0]));
+    const scale = pick(profile.scales);
+    const lead = pick(profile.leads);
+    const chords = pick(profile.chords);
+    const bass = pick(profile.basses);
+    const drums = pick(profile.drums);
+    const texture = pick(profile.textures);
+    const arc = pick(SURPRISE_ARCS_CLIENT);
+
+    const candidate = `${mood} ${genre} in ${scale} at ${bpm} BPM featuring ${chords}, ${lead}, and ${bass}, with ${drums} and ${texture}, ${arc}.`;
+    if (!recentSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  const fallbackBpm = 72 + Math.floor(randFn() * 72);
+  return `Original studio fusion in ${pick(NOTE_NAMES)} ${pick(['dorian', 'lydian', 'minor', 'major'])} at ${fallbackBpm} BPM with Rhodes chords, vocal hums, upright bass, and brushed groove.`;
+}
+
+export function extractExplicitBpm(text: string): number | null {
+  const t = (text || '').toLowerCase();
+  const bm = t.match(/(\d{2,3})\s*-?\s*bpm|bpm\s*(?:of\s*)?(\d{2,3})|\b(\d{2,3})\s*beats per minute/);
+  if (!bm) return null;
+  return clamp(parseInt(bm[1] || bm[2] || bm[3], 10), 48, 200);
+}
+
+export function parseKey(text: string): { pc: number; quality: ScaleId | null } | null {
+  let m = text.match(
+    /\b(?:in\s+(?:the\s+key\s+of\s+)?|key\s+of\s+)([A-Ga-g])\s?(#|♯|b\b|♭|sharp|flat)?\s*(major|minor|dorian|lydian|phrygian|mixolydian|harmonic|maj|min|m\b)?/i
+  );
+  if (!m) {
+    m = text.match(/\b([A-G])\s?(#|♯|b\b|♭|sharp|flat)?\s?(major|minor|dorian|lydian|phrygian|mixolydian|harmonic)\b/);
+  }
+  if (!m) return null;
+  const letter = m[1].toUpperCase() as 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
+  let pc = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[letter];
+  const acc = (m[2] || '').toLowerCase();
+  if (acc === '#' || acc === '♯' || acc === 'sharp') pc += 1;
+  if (acc === 'b' || acc === '♭' || acc === 'flat') pc -= 1;
+  const q = (m[3] || '').toLowerCase();
+  const quality: ScaleId | null =
+    q.startsWith('min') || q === 'm'
+      ? 'minor'
+      : q.startsWith('maj')
+        ? 'major'
+        : q in SCALES
+          ? (q as ScaleId)
+          : null;
+  return { pc: mod12(pc), quality };
+}
+
+function makeTitle(text: string, genre: GenreId, moods: string[], rng: ReturnType<typeof makeRng>): string {
+  const words = (text.toLowerCase().match(/[a-z']{4,}/g) || []).filter((w) => !STOP_WORDS.has(w));
+  const kept: string[] = [];
+  for (const w of words) {
+    if (kept.includes(w)) continue;
+    if (INSTR_WORDS.some(([rx]) => rx.test(w)) || KIT_WORDS.some(([rx]) => rx.test(w))) continue;
+    kept.push(w);
+  }
+  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
+  const moodAdj = rng.pick(ADJ_BY_MOOD[moods[0] || 'none'] || ADJ_BY_MOOD.none);
+  if (kept.length >= 2) return `${cap(kept[0])} ${cap(kept[1])}`;
+  if (kept.length === 1) return `${moodAdj} ${cap(kept[0])}`;
+  return `${moodAdj} ${rng.pick(NOUN_BY_STYLE[genre])}`;
+}
+
+export function describeSpec(spec: CompositionSpec): string {
+  const st = STYLES[spec.genre];
+  const p = spec.patches || {};
+  const lbl = (k: keyof typeof p) => (p[k] ? PATCH_LABEL[p[k]!] || p[k]! : '');
+  const mood = spec.energy > 0.72 ? 'driving' : spec.energy < 0.32 ? 'unhurried' : 'warm';
+  const art = /^[aeiou]/i.test(mood) ? 'An' : 'A';
+  const first = `${art} ${mood} ${st.label} piece in ${NOTE_NAMES[spec.keyPc]} ${SCALE_LABEL[spec.scale].toLowerCase()} at ${spec.bpm} BPM.`;
+  if (st.indian) {
+    const drone = p.arp === 'tanpura' ? ' over a tanpura drone' : '';
+    const kitName = (KIT_LABEL[spec.kit || st.kit] || 'tabla').split(' (')[0].toLowerCase();
+    const rhythm = spec.drums ? `, with ${kitName} keeping the tala` : ', with no percussion';
+    return `${first} ${lbl('lead')} leads${drone}, ${lbl('chords').toLowerCase()} colouring the harmony${rhythm}.`;
+  }
+  const feat: string[] = [];
+  if (p.chords) feat.push(`${lbl('chords').toLowerCase()} chords`);
+  if (p.lead) feat.push(`${lbl('lead').toLowerCase()} melody`);
+  if (p.bass) {
+    const bassLabel = lbl('bass').toLowerCase();
+    feat.push(bassLabel.endsWith('bass') ? bassLabel : `${bassLabel} bass`);
+  }
+  const second =
+    feat.slice(0, 3).join(', ').replace(/^./, (c) => c.toUpperCase()) +
+    (spec.drums ? ` over ${st.blurb.split(',')[0]}.` : ', drumless.');
+  return `${first} ${second}`;
+}
+
+export function fillPatches(spec: CompositionSpec, seed: string): CompositionSpec {
+  const st = STYLES[spec.genre];
+  const rng = makeRng(seed, 'patches', 0);
+  spec.patches = spec.patches || {};
+  for (const k of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+    const cfg = st[k];
+    if (!spec.patches[k] || !PATCH_OPTIONS[k].includes(spec.patches[k]!)) {
+      spec.patches[k] = rng.pick(cfg.patch);
+    }
+  }
+  return spec;
+}
+
+export function parsePrompt(text: string, opts: { salt?: string | number } = {}): CompositionSpec {
+  const t = (text || '').toLowerCase();
+  const rng = makeRng(`${t}|${opts.salt ?? 1}`, 'parse', 0);
+  const moods = Object.keys(MOOD_WORDS).filter((k) => MOOD_WORDS[k].test(t));
+  const has = (k: string) => moods.includes(k);
+
+  const scores: Partial<Record<GenreId, number>> = {};
+  for (const g of STYLE_ORDER) {
+    let s = 0;
+    for (const [rx, w] of GENRE_WORDS[g]) if (rx.test(t)) s += w;
+    scores[g] = s;
+  }
+  let genre = STYLE_ORDER.reduce<GenreId>((a, b) => ((scores[b] ?? 0) > (scores[a] ?? 0) ? b : a), STYLE_ORDER[0]);
+  if ((scores[genre] ?? 0) <= 0) {
+    const pool: GenreId[] = has('epic')
+      ? ['cinematic', 'trance', 'synthwave']
+      : has('dark')
+        ? ['techno', 'cinematic', 'trap', 'synthwave']
+        : has('sad')
+          ? ['lofi', 'classical', 'ambient']
+          : has('calm') || has('dreamy')
+            ? ['ambient', 'lofi', 'neosoul']
+            : has('energetic')
+              ? ['dnb', 'techno', 'house', 'trance']
+              : has('funky') || has('romantic')
+                ? ['neosoul', 'jazz', 'bossa']
+                : ['neosoul', 'lofi', 'house', 'synthwave'];
+    genre = rng.pick(pool);
+  }
+  const style = STYLES[genre];
+
+  const keyInfo = parseKey(text || '');
+  let weights: Record<string, number> = { ...style.modes } as Record<string, number>;
+  const boost = (names: ScaleId[], f: number) => {
+    names.forEach((n) => {
+      weights[n] = (weights[n] ?? (f > 1 ? 0.6 : 0)) * f;
+    });
+  };
+  if (has('happy')) {
+    boost(['major', 'mixolydian', 'lydian'], 3.5);
+    boost(['minor', 'phrygian', 'harmonic'], 0.25);
+  }
+  if (has('sad')) {
+    boost(['minor', 'dorian'], 3.5);
+    boost(['major', 'lydian', 'mixolydian'], 0.25);
+  }
+  if (has('dark')) {
+    boost(['minor', 'phrygian', 'harmonic'], 3.5);
+    boost(['major', 'lydian'], 0.15);
+  }
+  if (has('dreamy')) {
+    boost(['lydian'], 4);
+    boost(['dorian', 'major'], 1.6);
+  }
+  for (const k of Object.keys(weights)) if (!(weights[k] > 0)) delete weights[k];
+  if (!Object.keys(weights).length) weights = { minor: 1 };
+  let scale = rng.weighted(weights) as ScaleId;
+  for (const [rx, sc] of RAGA_SCALES) {
+    if (rx.test(t)) {
+      scale = sc;
+      break;
+    }
+  }
+  if (keyInfo?.quality) scale = keyInfo.quality;
+  const keyPc = keyInfo ? keyInfo.pc : rng.pick([0, 2, 3, 5, 7, 9, 10, 4, 1, 8]);
+
+  const explicitBpm = extractExplicitBpm(text || '');
+  let bpm: number;
+  if (explicitBpm !== null) {
+    bpm = explicitBpm;
+  } else {
+    bpm = rng.range(style.bpm[0], style.bpm[1]);
+    let mul = 1;
+    if (/\bslow|downtempo|unhurried|lazy|laid-?back/.test(t)) mul *= 0.88;
+    if (/\bfast|uptempo|rapid|frantic|quick|racing/.test(t)) mul *= 1.14;
+    if (has('calm')) mul *= 0.94;
+    if (has('energetic')) mul *= 1.06;
+    bpm = Math.round(clamp(bpm * mul, style.bpm[0] * 0.82, style.bpm[1] * 1.18));
+  }
+
+  let energy = style.def.energy;
+  if (has('energetic')) energy += 0.18;
+  if (has('epic')) energy += 0.15;
+  if (has('calm')) energy -= 0.12;
+  energy = clamp(energy, 0.2, 1);
+
+  let complexity = clamp(0.5 + (energy - 0.5) * 0.3, 0.15, 0.95);
+  if (/complex|intricate|busy|layered|rich|lush/.test(t)) complexity = clamp(complexity + 0.2, 0.2, 0.95);
+  if (/simple|minimal|sparse|stripped|bare/.test(t)) complexity = clamp(complexity - 0.25, 0.12, 0.9);
+
+  let texture: TextureId = rng.pick(style.texture);
+  for (const [rx, tx] of TEXTURE_WORDS) {
+    if (rx.test(t)) {
+      texture = tx;
+      break;
+    }
+  }
+  if (/no (vinyl|crackle|noise)|clean studio|crystal[- ]clear|no background noise/.test(t)) texture = 'none';
+
+  const drumlessCue = /no drums|drumless|without drums|beatless|no beat|no percussion|solo piano/.test(t);
+  let drums = !style.noDrums;
+  if (drumlessCue) drums = false;
+  else if (style.noDrums && /\b(drums?|beat|percussion|rhythm|taiko|tabla|mridangam|brush(?:es)?)\b/.test(t) && !/no /.test(t)) {
+    drums = true;
+  }
+
+  const patches: Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | 'lead', string>> = {};
+  const explicitLayers: Partial<Record<InstrumentLayerId, boolean>> = {};
+  if (drumlessCue) explicitLayers.drums = false;
+  if (/no bass|without bass|bassless/.test(t)) explicitLayers.bass = false;
+
+  const ti = t.replace(/rudra[ -]?veena|surbahar|\bbin\b/g, 'rudraveena');
+  for (const [rx, pm] of INSTR_WORDS) {
+    if (rx.test(ti)) {
+      for (const [slot, patchId] of Object.entries(pm) as ['bass' | 'chords' | 'pad' | 'arp' | 'lead', string][]) {
+        if (!patches[slot] || (slot === 'lead' && (patchId === 'vocalhum' || patchId === 'sax' || patchId === 'flute'))) {
+          patches[slot] = patchId;
+        }
+        explicitLayers[slot] = true;
+      }
+    }
+  }
+  if (/arpeggi|ostinato/.test(t)) explicitLayers.arp = true;
+  if (/\bsolo piano\b/.test(t)) {
+    patches.lead = 'piano';
+    patches.chords = 'piano';
+    explicitLayers.chords = true;
+    explicitLayers.lead = true;
+    if (!/\bbass\b/.test(t)) explicitLayers.bass = false;
+  }
+
+  let kit = '';
+  let kitAt = Infinity;
+  for (const [rx, name] of KIT_WORDS) {
+    const m = rx.exec(t);
+    if (m && m.index < kitAt) {
+      kit = name;
+      kitAt = m.index;
+      explicitLayers.drums = true;
+      drums = true;
+    }
+  }
+
+  // Structural arc cues for local synthesis
+  const sectionOverrides: Partial<Record<SectionType, SectionLayerOverride>> = {};
+  if (/start(?:s|ing)?\s+(?:with\s+)?(?:quiet|soft|intimate|solo|sparse)|bloom(?:ing|s)?\s+into/.test(t)) {
+    sectionOverrides.intro = { drums: false, bass: false, chords: true, pad: true, lead: true, intensity: 0.32 };
+    sectionOverrides.chorus = { intensity: 0.96 };
+  }
+  if (/no drums in (?:the )?intro|drums enter/.test(t)) {
+    sectionOverrides.intro = { ...(sectionOverrides.intro || {}), drums: false };
+  }
+
+  let bars = 32;
+  const lm = t.match(/(\d+(?:\.\d+)?)\s*(min|minute|sec|second)/);
+  if (lm) {
+    const sec = parseFloat(lm[1]) * (lm[2].startsWith('m') ? 60 : 1);
+    const want = (sec * bpm) / 240;
+    bars = LENGTHS.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a), 32);
+  }
+
+  const chordBars: 1 | 2 | 4 | undefined =
+    /slow harmonic|ballad|meditat|floating|drone|ambient/.test(t) ? 2 : undefined;
+
+  const chordQuality: ChordQuality = style.ext >= 2 ? 'ninth' : style.ext === 1 ? 'seventh' : 'triad';
+
+  const spec: CompositionSpec = {
+    prompt: text || '',
+    title: makeTitle(text || '', genre, moods, rng),
+    notes: '',
+    genre,
+    bpm,
+    keyPc,
+    scale,
+    chordQuality,
+    energy,
+    complexity,
+    brightness: style.def.bright,
+    space: style.def.space,
+    echo: style.def.echo,
+    warmth: Math.min(0.45, style.def.warm),
+    width: style.def.width,
+    swing: style.swing,
+    humanize: 0.35,
+    texture,
+    drums,
+    bars,
+    chordBars,
+    progression: null,
+    bridgeProgression: null,
+    patches,
+    kit,
+    moods,
+    explicitLayers: Object.keys(explicitLayers).length ? explicitLayers : undefined,
+    sectionOverrides: Object.keys(sectionOverrides).length ? sectionOverrides : undefined,
+  };
+  fillPatches(spec, String(hashStr(text || 'demo')));
+  spec.notes = describeSpec(spec);
+  return spec;
+}
+
+export function normalizeSpec(sp: Partial<CompositionSpec>, defaults?: Partial<CompositionSpec>): CompositionSpec {
+  const d = defaults || {};
+  const rawGenre = (sp.genre || d.genre || 'neosoul') as GenreId;
+  const genre: GenreId = STYLES[rawGenre] ? rawGenre : 'neosoul';
+  const st = STYLES[genre];
+
+  const customSections = Array.isArray(sp.customSections)
+    ? sp.customSections
+        .filter((sec) => sec && VALID_SECTIONS.has(sec.type))
+        .map((sec) => ({
+          type: sec.type,
+          bars: [2, 4, 8, 16].includes(Number(sec.bars)) ? Number(sec.bars) : clamp(Math.round(Number(sec.bars) || 4), 2, 16),
+        }))
+        .slice(0, 16)
+    : undefined;
+
+  const totalCustomBars =
+    customSections && customSections.length > 0
+      ? customSections.reduce((sum, sec) => sum + sec.bars, 0)
+      : null;
+
+  const s: CompositionSpec = {
+    prompt: String(sp.prompt ?? d.prompt ?? ''),
+    title: String(sp.title || d.title || 'Untitled').slice(0, 64),
+    notes: String(sp.notes ?? d.notes ?? '').slice(0, 320),
+    lyricConcept: sp.lyricConcept !== undefined ? String(sp.lyricConcept).slice(0, 1200) : undefined,
+    genre,
+    bpm: Math.round(clamp(Number(sp.bpm ?? d.bpm ?? st.bpm[0]) || 94, 45, 210)),
+    keyPc: mod12(Math.round(Number(sp.keyPc ?? d.keyPc ?? 0) || 0)),
+    scale: (SCALES[sp.scale as ScaleId] ? sp.scale : d.scale && SCALES[d.scale] ? d.scale : 'minor') as ScaleId,
+    chordQuality:
+      sp.chordQuality === 'triad' || sp.chordQuality === 'seventh' || sp.chordQuality === 'ninth'
+        ? sp.chordQuality
+        : st.ext >= 2
+          ? 'ninth'
+          : st.ext === 1
+            ? 'seventh'
+            : 'triad',
+    energy: clamp(Number(sp.energy ?? d.energy ?? st.def.energy), 0, 1),
+    complexity: clamp(Number(sp.complexity ?? d.complexity ?? 0.5), 0, 1),
+    brightness: clamp(Number(sp.brightness ?? d.brightness ?? st.def.bright), 0.15, 1),
+    space: clamp(Number(sp.space ?? d.space ?? st.def.space), 0, 1),
+    echo: clamp(Number(sp.echo ?? d.echo ?? st.def.echo), 0, 1),
+    warmth: clamp(Number(sp.warmth ?? d.warmth ?? st.def.warm), 0, 0.55),
+    width: clamp(Number(sp.width ?? d.width ?? st.def.width), 0, 1),
+    swing: clamp(Number(sp.swing ?? d.swing ?? st.swing), 0, 1),
+    humanize: clamp(Number(sp.humanize ?? d.humanize ?? 0.35), 0, 1),
+    texture: TEXTURES.includes(sp.texture as TextureId) ? (sp.texture as TextureId) : 'none',
+    drums: sp.drums !== false,
+    bars: totalCustomBars ?? ((LENGTHS as readonly number[]).includes(Number(sp.bars)) ? Number(sp.bars) : 32),
+    chordBars: sp.chordBars === 1 || sp.chordBars === 2 || sp.chordBars === 4 ? sp.chordBars : undefined,
+    progression: Array.isArray(sp.progression)
+      ? sp.progression.map((x) => mod12(Math.round(Number(x))) % 7).slice(0, 8)
+      : null,
+    bridgeProgression: Array.isArray(sp.bridgeProgression)
+      ? sp.bridgeProgression.map((x) => mod12(Math.round(Math.round(Number(x)))) % 7).slice(0, 8)
+      : null,
+    customSections: customSections && customSections.length > 0 ? customSections : undefined,
+    patches: { ...(sp.patches || {}) },
+    kit: KIT_LABEL[sp.kit || ''] ? String(sp.kit) : '',
+    explicitLayers: sp.explicitLayers,
+    sectionOverrides: sp.sectionOverrides,
+    sectionIndexOverrides: sp.sectionIndexOverrides,
+    leadPhrase: Array.isArray(sp.leadPhrase) ? sp.leadPhrase : undefined,
+    verseLeadPhrase: Array.isArray(sp.verseLeadPhrase) ? sp.verseLeadPhrase : undefined,
+    chorusLeadPhrase: Array.isArray(sp.chorusLeadPhrase) ? sp.chorusLeadPhrase : undefined,
+    bassPattern16: typeof sp.bassPattern16 === 'string' && sp.bassPattern16.length >= 8 ? sp.bassPattern16 : undefined,
+    chordPattern16: typeof sp.chordPattern16 === 'string' && sp.chordPattern16.length >= 8 ? sp.chordPattern16 : undefined,
+    arpPattern16: typeof sp.arpPattern16 === 'string' && sp.arpPattern16.length >= 8 ? sp.arpPattern16 : undefined,
+    customDrumPattern: sp.customDrumPattern,
+  };
+
+  if (s.progression && s.progression.length < 2) s.progression = null;
+  if (s.bridgeProgression && s.bridgeProgression.length < 2) s.bridgeProgression = null;
+
+  for (const k of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+    if (s.patches[k] && !PATCH_OPTIONS[k].includes(s.patches[k]!)) {
+      delete s.patches[k];
+    }
+  }
+  return s;
+}
+
+export interface RawSectionOverride {
+  sectionType?: string;
+  drums?: boolean;
+  bass?: boolean;
+  chords?: boolean;
+  pad?: boolean;
+  arp?: boolean;
+  lead?: boolean;
+  intensity?: number;
+}
+
+export interface RawAIPlan {
+  title?: string;
+  notes?: string;
+  lyricConcept?: string;
+  genre?: string;
+  bpm?: number;
+  key?: string;
+  scale?: string;
+  chordQuality?: string;
+  chordBars?: number;
+  progression?: number[];
+  bridgeProgression?: number[];
+  energy?: number;
+  complexity?: number;
+  brightness?: number;
+  space?: number;
+  echo?: number;
+  warmth?: number;
+  width?: number;
+  swing?: number;
+  texture?: string;
+  drums?: boolean;
+  kit?: string;
+  bass?: string;
+  chords?: string;
+  pad?: string;
+  arp?: string;
+  lead?: string;
+  customDrumPattern?: CustomDrumPattern;
+  leadPhrase?: LeadPhraseNote[];
+  verseLeadPhrase?: LeadPhraseNote[];
+  chorusLeadPhrase?: LeadPhraseNote[];
+  bassPattern16?: string;
+  chordPattern16?: string;
+  arpPattern16?: string;
+  sectionOverrides?: RawSectionOverride[];
+}
+
+function cleanPat16(str: unknown): string | undefined {
+  if (typeof str !== 'string') return undefined;
+  const cleaned = str.replace(/[^XxoOg.]/g, '.');
+  if (cleaned.length < 4) return undefined;
+  return cleaned.padEnd(16, '.').slice(0, 16);
+}
+
+function sanitizePhrase(list: LeadPhraseNote[] | undefined): LeadPhraseNote[] | undefined {
+  if (!Array.isArray(list) || !list.length) return undefined;
+  const cleaned = list
+    .filter((n) => n && Number.isFinite(n.step) && Number.isFinite(n.degreeOffset))
+    .map((n) => ({
+      step: clamp(Math.round(n.step), 0, 31),
+      degreeOffset: clamp(Math.round(n.degreeOffset), -6, 12),
+      durSteps: clamp(Math.round(n.durSteps || 2), 1, 16),
+      vel: clamp(Number(n.vel) || 0.75, 0.25, 1),
+    }))
+    .slice(0, 32);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+const VALID_SECTIONS = new Set<SectionType>(['intro', 'verse', 'chorus', 'break', 'bridge', 'outro']);
+
+export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): CompositionSpec {
+  const promptText = baseSpec.prompt || '';
+  const explicitKey = parseKey(promptText);
+  const explicitBpm = extractExplicitBpm(promptText);
+
+  const keyIndex = ai.key ? (NOTE_NAMES as readonly string[]).indexOf(ai.key.trim().toUpperCase()) : -1;
+  const normScale = explicitKey?.quality
+    ? explicitKey.quality
+    : ai.scale && SCALES[ai.scale as ScaleId]
+      ? (ai.scale as ScaleId)
+      : baseSpec.scale;
+
+  const prog = Array.isArray(ai.progression)
+    ? ai.progression
+        .map((n) => Math.round(Number(n)) - 1)
+        .filter((n) => Number.isFinite(n) && n >= 0 && n <= 6)
+    : null;
+
+  const bridgeProg = Array.isArray(ai.bridgeProgression)
+    ? ai.bridgeProgression
+        .map((n) => Math.round(Number(n)) - 1)
+        .filter((n) => Number.isFinite(n) && n >= 0 && n <= 6)
+    : null;
+
+  const pct = (v: number | undefined, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? clamp(v / 100, 0, 1) : fallback;
+
+  const customDrum: CustomDrumPattern | undefined = ai.customDrumPattern
+    ? {
+        kick: cleanPat16(ai.customDrumPattern.kick),
+        snare: cleanPat16(ai.customDrumPattern.snare),
+        clap: cleanPat16(ai.customDrumPattern.clap),
+        hat: cleanPat16(ai.customDrumPattern.hat),
+        ohat: cleanPat16(ai.customDrumPattern.ohat),
+        perc: cleanPat16(ai.customDrumPattern.perc),
+      }
+    : undefined;
+
+  const verseLeadPhrase = sanitizePhrase(ai.verseLeadPhrase);
+  const chorusLeadPhrase = sanitizePhrase(ai.chorusLeadPhrase);
+  const leadPhrase = sanitizePhrase(ai.leadPhrase) || chorusLeadPhrase || verseLeadPhrase;
+
+  const mergedSectionOverrides: Partial<Record<SectionType, SectionLayerOverride>> = {
+    ...(baseSpec.sectionOverrides || {}),
+  };
+  if (Array.isArray(ai.sectionOverrides)) {
+    for (const item of ai.sectionOverrides) {
+      const st = String(item?.sectionType || '').toLowerCase() as SectionType;
+      if (!VALID_SECTIONS.has(st)) continue;
+      const ov: SectionLayerOverride = { ...(mergedSectionOverrides[st] || {}) };
+      for (const layer of ['drums', 'bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+        if (typeof item[layer] === 'boolean') ov[layer] = item[layer];
+      }
+      if (typeof item.intensity === 'number' && Number.isFinite(item.intensity)) {
+        ov.intensity = clamp(item.intensity / 100, 0.15, 1);
+      }
+      mergedSectionOverrides[st] = ov;
+    }
+  }
+
+  // Enforce explicit user constraints over AI drift (explicit BPM, explicit Key, explicit drumless)
+  const finalDrums =
+    baseSpec.explicitLayers?.drums === false
+      ? false
+      : typeof ai.drums === 'boolean'
+        ? ai.drums
+        : baseSpec.drums;
+
+  const finalBpm = explicitBpm !== null ? explicitBpm : typeof ai.bpm === 'number' ? ai.bpm : baseSpec.bpm;
+  const finalKeyPc = explicitKey ? explicitKey.pc : keyIndex >= 0 ? keyIndex : baseSpec.keyPc;
+
+  const merged: Partial<CompositionSpec> = {
+    ...baseSpec,
+    title: ai.title || baseSpec.title,
+    notes: ai.notes || baseSpec.notes,
+    lyricConcept: ai.lyricConcept || undefined,
+    genre: (STYLES[ai.genre as GenreId] ? ai.genre : baseSpec.genre) as GenreId,
+    bpm: finalBpm,
+    keyPc: finalKeyPc,
+    scale: normScale,
+    chordQuality:
+      ai.chordQuality === 'triad' || ai.chordQuality === 'seventh' || ai.chordQuality === 'ninth'
+        ? ai.chordQuality
+        : baseSpec.chordQuality,
+    chordBars:
+      ai.chordBars === 1 || ai.chordBars === 2 || ai.chordBars === 4
+        ? ai.chordBars
+        : baseSpec.chordBars,
+    progression: prog && prog.length >= 2 ? prog : baseSpec.progression,
+    bridgeProgression: bridgeProg && bridgeProg.length >= 2 ? bridgeProg : baseSpec.bridgeProgression,
+    energy: pct(ai.energy, baseSpec.energy),
+    complexity: pct(ai.complexity, baseSpec.complexity),
+    brightness: pct(ai.brightness, baseSpec.brightness),
+    space: pct(ai.space, baseSpec.space),
+    echo: pct(ai.echo, baseSpec.echo),
+    warmth: Math.min(0.45, pct(ai.warmth, baseSpec.warmth)),
+    width: pct(ai.width, baseSpec.width),
+    swing: pct(ai.swing, baseSpec.swing),
+    texture: TEXTURES.includes(ai.texture as TextureId) ? (ai.texture as TextureId) : baseSpec.texture,
+    drums: finalDrums,
+    kit: ai.kit && KIT_LABEL[ai.kit] ? ai.kit : baseSpec.kit,
+    patches: {
+      bass: ai.bass && PATCH_OPTIONS.bass.includes(ai.bass) ? ai.bass : baseSpec.patches.bass,
+      chords: ai.chords && PATCH_OPTIONS.chords.includes(ai.chords) ? ai.chords : baseSpec.patches.chords,
+      pad: ai.pad && PATCH_OPTIONS.pad.includes(ai.pad) ? ai.pad : baseSpec.patches.pad,
+      arp: ai.arp && PATCH_OPTIONS.arp.includes(ai.arp) ? ai.arp : baseSpec.patches.arp,
+      lead: ai.lead && PATCH_OPTIONS.lead.includes(ai.lead) ? ai.lead : baseSpec.patches.lead,
+    },
+    sectionOverrides: Object.keys(mergedSectionOverrides).length ? mergedSectionOverrides : undefined,
+    leadPhrase,
+    verseLeadPhrase,
+    chorusLeadPhrase,
+    bassPattern16: cleanPat16(ai.bassPattern16),
+    chordPattern16: cleanPat16(ai.chordPattern16),
+    arpPattern16: cleanPat16(ai.arpPattern16),
+    customDrumPattern: customDrum,
+  };
+
+  return fillPatches(normalizeSpec(merged, baseSpec), `${baseSpec.prompt}|${merged.title}`);
+}
+
+export function newSeed(): string {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+export function slug(title: string): string {
+  return (
+    (title || 'tonewright')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'tonewright'
+  );
+}

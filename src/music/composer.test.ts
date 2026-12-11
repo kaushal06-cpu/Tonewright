@@ -1,0 +1,227 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyDrumEdits,
+  defaultSectionsForBars,
+  diatonicChordsForSpec,
+  generateBarMotifNotes,
+  generateSectionChordChart,
+  generateSong,
+  scaleNotesInRange,
+  songDurationSeconds,
+  transposeManualNotes,
+} from './composer';
+import { buildMidi, decodeShareCode, encodeShareCode, makeZip } from './exportUtils';
+import { parsePrompt } from './promptParser';
+import { buildChord, mod12, swingWarp } from './theory';
+
+test('buildChord constructs seventh and ninth chords accurately', () => {
+  const cMaj9 = buildChord(0, 'major', 0, 2, false);
+  assert.equal(cMaj9.name, 'Cmaj9');
+  assert.deepEqual(cMaj9.ints, [0, 4, 7, 11, 14]);
+
+  const dMin7 = buildChord(0, 'major', 1, 1, false);
+  assert.equal(dMin7.name, 'Dm7');
+  assert.equal(dMin7.rootPc, 2);
+
+  const domTurn = buildChord(0, 'major', 5, 1, true);
+  assert.equal(domTurn.ints[1], 4); // raised 3rd for dominant turnaround
+});
+
+test('swingWarp preserves bar boundaries while offsetting upbeat subdivisions', () => {
+  assert.equal(swingWarp(0, 0.5, 2), 0);
+  assert.equal(swingWarp(2, 0.5, 2), 2);
+  assert.ok(swingWarp(1, 0.6, 2) > 1);
+  assert.equal(swingWarp(1, 0, 2), 1);
+});
+
+test('generateSong produces bespoke leadPhrase, obeys drumless flag, and overlays manual notes', () => {
+  const spec = parsePrompt('Warm neo-soul groove at 96 BPM in F dorian, Rhodes chords, vocal hum');
+  spec.bars = 16;
+  spec.leadPhrase = [
+    { step: 0, degreeOffset: 0, durSteps: 4, vel: 0.9 },
+    { step: 8, degreeOffset: 2, durSteps: 4, vel: 0.85 },
+  ];
+
+  const song = generateSong(spec, 'seed-123', {}, {}, [
+    { id: 'n1', track: 'lead', t: 3, d: 2, n: 72, v: 0.95 },
+  ]);
+
+  assert.equal(song.bars, 16);
+  assert.equal(song.T, 256);
+  assert.ok(song.tracks.chords.length > 0);
+  assert.ok(song.tracks.bass.length > 0);
+  assert.ok(song.tracks.lead.some((e) => e.t === 3 && e.n === 72));
+
+  // Verify drumless removes drum events when no manual drum edits exist
+  const drumlessSpec = { ...spec, drums: false };
+  const drumlessSong = generateSong(drumlessSpec, 'seed-123');
+  assert.equal(drumlessSong.tracks.drums.length, 0);
+});
+
+test('applyDrumEdits updates target section steps cleanly', () => {
+  const spec = parsePrompt('House groove at 124 BPM');
+  spec.bars = 16;
+  const song = generateSong(spec, 'seed-drum');
+  applyDrumEdits(song, {
+    '0': { kick: { '1': 0.95 } },
+  });
+  assert.equal(song.sections[0].drums.base.kick[1], 0.95);
+  assert.equal(song.sections[0].drums.alt.kick[1], 0.95);
+});
+
+test('scaleNotesInRange returns only notes belonging to requested scale', () => {
+  const notes = scaleNotesInRange(2, 'dorian', 60, 72);
+  // D dorian pitch classes: D(2), E(4), F(5), G(7), A(9), B(11), C(0)
+  const expectedPcs = new Set([0, 2, 4, 5, 7, 9, 11]);
+  assert.ok(notes.length > 0);
+  for (const m of notes) {
+    assert.ok(expectedPcs.has(mod12(m)), `Unexpected pitch ${m}`);
+  }
+});
+
+test('MIDI, ZIP, and Share Code serialization roundtrip cleanly', () => {
+  const spec = parsePrompt('Bossa nova at 120 BPM with nylon guitar and flute');
+  spec.bars = 8;
+  const song = generateSong(spec, 'export-seed');
+
+  const midi = buildMidi(song);
+  assert.equal(String.fromCharCode(midi[0], midi[1], midi[2], midi[3]), 'MThd');
+
+  const zip = makeZip([
+    { name: 'track/song.mid', data: midi },
+    { name: 'track/notes.txt', data: new TextEncoder().encode('hello') },
+  ]);
+  // ZIP local file header starts with PK\x03\x04
+  assert.equal(zip[0], 0x50);
+  assert.equal(zip[1], 0x4b);
+
+  const code = encodeShareCode({
+    v: 2,
+    spec,
+    seed: 'export-seed',
+    variants: { drums: 0 },
+    locks: {},
+    mix: {
+      drums: { vol: 0.85, pan: 0, mute: false, solo: false },
+      bass: { vol: 0.8, pan: 0, mute: false, solo: false },
+      chords: { vol: 0.78, pan: -0.1, mute: false, solo: false },
+      pad: { vol: 0.6, pan: 0.1, mute: false, solo: false },
+      arp: { vol: 0.6, pan: 0.15, mute: false, solo: false },
+      lead: { vol: 0.85, pan: 0, mute: false, solo: false },
+      fx: { vol: 0.6, pan: 0, mute: false, solo: false },
+    },
+    master: 0.86,
+    tex: 0.5,
+    eq: { bass: 1, mid: 0, treble: 1, preset: 'warm' },
+    edits: {},
+    manualNotes: [],
+  });
+  assert.ok(code.startsWith('TW2:'));
+  const decoded = decodeShareCode(code);
+  assert.equal(decoded.spec.bpm, spec.bpm);
+  assert.equal(decoded.seed, 'export-seed');
+  assert.equal(songDurationSeconds(32, 120), 64);
+});
+
+test('generateSong honors explicitLayers and sectionOverrides dynamic arcs', () => {
+  const spec = parsePrompt(
+    'Classical piano piece in C minor at 80 BPM with harp arpeggios and strings pad, starting quiet with no drums in intro before full chorus'
+  );
+  spec.bars = 32;
+  spec.verseLeadPhrase = [{ step: 0, degreeOffset: 0, durSteps: 4, vel: 0.65 }];
+  spec.chorusLeadPhrase = [
+    { step: 0, degreeOffset: 4, durSteps: 4, vel: 0.95 },
+    { step: 6, degreeOffset: 5, durSteps: 4, vel: 0.9 },
+  ];
+
+  const song = generateSong(spec, 'arc-seed');
+  const intro = song.sections.find((s) => s.type === 'intro');
+  const chorus = song.sections.find((s) => s.type === 'chorus');
+  assert.ok(intro && chorus);
+  assert.equal(intro.layers.drums, false);
+  // Explicit harp/strings requested even inside classical preset
+  assert.ok(song.tracks.arp.length > 0, 'Expected requested harp arpeggios');
+  assert.ok(song.tracks.pad.length > 0, 'Expected requested strings pad');
+
+  // Chorus lead notes should reflect chorusLeadPhrase rather than identical verse motif
+  const chorusStart = chorus.start * 16;
+  const chorusEnd = (chorus.start + chorus.bars) * 16;
+  const chorusLeads = song.tracks.lead.filter((e) => e.t >= chorusStart && e.t < chorusEnd);
+  assert.ok(chorusLeads.length > 0);
+});
+
+test('neosoul song emits pre-chorus swell FX, stereo pan spreads, and structured local lead motifs', () => {
+  const spec = parsePrompt('Warm neo-soul groove at 96 BPM with Rhodes chords and vocal hum');
+  spec.bars = 32;
+  spec.chordBars = 1;
+  const song = generateSong(spec, 'neosoul-quality-seed');
+
+  const chorus = song.sections.find((s) => s.type === 'chorus');
+  assert.ok(chorus, 'Expected chorus section');
+  const expectedSwellStart = chorus.start * 16 - 16;
+  assert.ok(
+    song.tracks.fx.some((e) => e.kind === 'swell' && e.t === expectedSwellStart),
+    'Expected pre-chorus reverse cymbal swell FX 1 bar before chorus'
+  );
+
+  // Chords and pads must carry stereo spread pan offsets
+  assert.ok(
+    song.tracks.chords.some((e) => typeof e.pan === 'number' && Math.abs(e.pan) > 0.05),
+    'Expected stereo pan spread across chord voicings'
+  );
+  assert.ok(
+    song.tracks.pad.some((e) => typeof e.pan === 'number' && Math.abs(e.pan) > 0.1),
+    'Expected stereo pan spread across pad voicings'
+  );
+
+  // Algorithmic local lead (without AI leadPhrase) should produce structured 2-bar motif rhythm
+  assert.ok(song.tracks.lead.length >= 6, 'Expected coherent algorithmic lead notes across verse/chorus');
+  const verse = song.sections.find((s) => s.type === 'verse');
+  assert.ok(verse && verse.bars >= 4);
+  const vStart = verse.start * 16;
+  const firstTwoBarSteps = song.tracks.lead
+    .filter((e) => e.t >= vStart && e.t < vStart + 32)
+    .map((e) => e.t - vStart);
+  const secondTwoBarSteps = song.tracks.lead
+    .filter((e) => e.t >= vStart + 32 && e.t < vStart + 64)
+    .map((e) => e.t - (vStart + 32));
+  assert.deepEqual(secondTwoBarSteps, firstTwoBarSteps, 'Expected 2-bar call-and-response motif rhythm reuse across phrase');
+});
+
+test('customSections, sectionIndexOverrides, diatonic chords, chord chart, transpose, and motif generation', () => {
+  const spec = parsePrompt('Deep house groove in C minor at 124 BPM');
+  spec.customSections = [
+    { type: 'intro', bars: 4 },
+    { type: 'chorus', bars: 8 },
+    { type: 'outro', bars: 2 },
+  ];
+  spec.sectionIndexOverrides = {
+    0: { drums: false, lead: true, intensity: 0.9 },
+  };
+  spec.lyricConcept = 'Midnight lights over the water';
+
+  const song = generateSong(spec, 'custom-sec-seed');
+  assert.equal(song.bars, 14);
+  assert.equal(song.T, 14 * 16);
+  assert.equal(song.sections.length, 3);
+  assert.equal(song.sections[0].layers.drums, false);
+  assert.equal(song.sections[0].layers.lead, true);
+
+  assert.equal(defaultSectionsForBars(16).reduce((s, b) => s + b.bars, 0), 16);
+
+  const chords = diatonicChordsForSpec(spec);
+  assert.equal(chords.length, 7);
+  assert.equal(chords[0].roman, 'i');
+
+  const chart = generateSectionChordChart(song);
+  assert.ok(chart.includes('124 BPM'));
+  assert.ok(chart.includes('Midnight lights over the water'));
+
+  const motif = generateBarMotifNotes(song, spec, 1, 'lead');
+  assert.ok(motif.length >= 4);
+  const shifted = transposeManualNotes(motif, 12, 'lead');
+  assert.equal(shifted[0].n, Math.min(108, motif[0].n + 12));
+});
+
+

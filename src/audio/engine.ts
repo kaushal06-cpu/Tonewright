@@ -1,0 +1,386 @@
+import type {
+  CompositionSpec,
+  DrumLaneId,
+  GeneratedSong,
+  TrackId,
+  TrackMixState,
+} from '../types/music';
+import { STYLES, TRACKS } from '../music/styles';
+import { clamp, mtof, swingWarp } from '../music/theory';
+import { playDrumHit, playFxEvent } from './drums';
+import { createMasterGraph, type MasterGraph } from './masterGraph';
+import { playPatch } from './patches';
+
+export interface StudioStateSnapshot {
+  spec: CompositionSpec;
+  song: GeneratedSong;
+  mix: Record<TrackId, TrackMixState>;
+  master: number;
+  tex: number;
+  eq: { bass: number; mid: number; treble: number };
+}
+
+class StudioAudioEngine {
+  ctx: AudioContext | null = null;
+  graph: MasterGraph | null = null;
+  playing = false;
+  loop = true;
+  loopSectionRange: { startStep: number; endStep: number } | null = null;
+  finished = false;
+  cursor = 0; // current playhead step
+  nextStep = 0;
+  endTime = 0;
+  playbackRate = 1;
+  metronomeEnabled = false;
+
+  private timerId: number | null = null;
+  private startAudioTime = 0;
+  private startStep = 0;
+  private snapshot: StudioStateSnapshot | null = null;
+  private sessionBuses: Record<TrackId, GainNode> | null = null;
+
+  ensureContext(): AudioContext {
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AC();
+      this.graph = createMasterGraph(this.ctx, true);
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  /** Smoothly fades out & disconnects any ringing voices from the prior playback session. */
+  private fadeOutSessionBuses() {
+    if (!this.ctx || !this.sessionBuses) return;
+    const oldBuses = this.sessionBuses;
+    this.sessionBuses = null;
+    const now = this.ctx.currentTime;
+    for (const t of TRACKS) {
+      const g = oldBuses[t];
+      try {
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(g.gain.value, now);
+        g.gain.linearRampToValueAtTime(0, now + 0.025);
+      } catch {
+        // ignore
+      }
+    }
+    window.setTimeout(() => {
+      for (const t of TRACKS) {
+        try {
+          oldBuses[t].disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    }, 60);
+  }
+
+  private createSessionBuses(): Record<TrackId, GainNode> | null {
+    if (!this.ctx || !this.graph) return null;
+    this.fadeOutSessionBuses();
+    const buses = {} as Record<TrackId, GainNode>;
+    const now = this.ctx.currentTime;
+    for (const t of TRACKS) {
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(1, now + 0.012);
+      g.connect(this.graph.tracks[t]);
+      buses[t] = g;
+    }
+    this.sessionBuses = buses;
+    return buses;
+  }
+
+  updateLive(snap: StudioStateSnapshot) {
+    this.snapshot = snap;
+    if (this.graph && this.ctx) {
+      this.graph.update({
+        spec: snap.spec,
+        mix: snap.mix,
+        master: snap.master,
+        texLevel: snap.tex,
+        eq: snap.eq,
+      });
+      if (this.playing) {
+        this.graph.startTexture(snap.spec.texture);
+      }
+    }
+  }
+
+  play(snap: StudioStateSnapshot, fromStep?: number) {
+    const ctx = this.ensureContext();
+    this.snapshot = snap;
+    if (this.timerId !== null) {
+      window.clearInterval(this.timerId);
+      this.timerId = null;
+    }
+
+    let startS = clamp(fromStep ?? this.cursor, 0, Math.max(0, snap.song.T - 1));
+    if (this.loopSectionRange) {
+      const { startStep, endStep } = this.loopSectionRange;
+      if (startS < startStep || startS >= endStep) startS = startStep;
+    }
+    this.cursor = startS;
+    this.nextStep = startS;
+    this.startStep = startS;
+    this.startAudioTime = ctx.currentTime + 0.05;
+    this.finished = false;
+    this.playing = true;
+
+    this.createSessionBuses();
+    this.updateLive(snap);
+    this.graph?.startTexture(snap.spec.texture);
+
+    this.scheduleLoop();
+    this.timerId = window.setInterval(() => this.scheduleLoop(), 32);
+  }
+
+  pause(snap: StudioStateSnapshot) {
+    if (!this.playing) return;
+    this.cursor = this.getPosition(snap);
+    this.playing = false;
+    if (this.timerId !== null) {
+      window.clearInterval(this.timerId);
+      this.timerId = null;
+    }
+    this.fadeOutSessionBuses();
+    this.graph?.stopTexture();
+  }
+
+  stop() {
+    this.playing = false;
+    this.finished = false;
+    this.cursor = 0;
+    this.nextStep = 0;
+    if (this.timerId !== null) {
+      window.clearInterval(this.timerId);
+      this.timerId = null;
+    }
+    this.fadeOutSessionBuses();
+    this.graph?.stopTexture();
+  }
+
+  seek(snap: StudioStateSnapshot, step: number) {
+    const clamped = clamp(step, 0, Math.max(0, snap.song.T - 1));
+    this.cursor = clamped;
+    if (this.playing) {
+      this.play(snap, clamped);
+    }
+  }
+
+  getPosition(snap: StudioStateSnapshot): number {
+    if (!this.playing || !this.ctx) return this.cursor;
+    const effBpm = snap.spec.bpm * this.playbackRate;
+    const stepSec = 60 / (effBpm * 4);
+    const elapsed = Math.max(0, this.ctx.currentTime - this.startAudioTime);
+    const pos = this.startStep + elapsed / stepSec;
+
+    if (this.loopSectionRange) {
+      const { startStep, endStep } = this.loopSectionRange;
+      const len = Math.max(1, endStep - startStep);
+      if (pos >= startStep) {
+        return startStep + ((pos - startStep) % len);
+      }
+    }
+
+    if (this.loop && snap.song.T > 0) {
+      return pos % snap.song.T;
+    }
+    return clamp(pos, 0, snap.song.T);
+  }
+
+  previewNote(snap: StudioStateSnapshot, patchName: string, midi: number, durSteps = 2, vel = 0.72) {
+    const ctx = this.ensureContext();
+    this.updateLive(snap);
+    if (!this.graph) return;
+    const t = ctx.currentTime + 0.01;
+    const sec = (durSteps * 60) / (snap.spec.bpm * 4);
+    playPatch(patchName, ctx, this.graph.tracks.lead, mtof(midi), t, sec, clamp(vel, 0.15, 0.92));
+  }
+
+  previewChord(snap: StudioStateSnapshot, patchName: string, midis: number[], durSteps = 4, vel = 0.65) {
+    const ctx = this.ensureContext();
+    this.updateLive(snap);
+    if (!this.graph || !midis.length) return;
+    const baseT = ctx.currentTime + 0.01;
+    const sec = (durSteps * 60) / (snap.spec.bpm * 4);
+    const scaleVel = clamp(vel / Math.sqrt(Math.max(1, midis.length * 0.65)), 0.16, 0.78);
+    midis.forEach((m, i) => {
+      playPatch(patchName, ctx, this.graph!.tracks.chords, mtof(m), baseT + i * 0.012, sec, scaleVel);
+    });
+  }
+
+  private playMetronomeClick(time: number, isDownbeat: boolean) {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isDownbeat ? 1560 : 1040, time);
+    osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 680 : 480, time + 0.025);
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(isDownbeat ? 0.22 : 0.12, time + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + 0.04);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(time);
+    osc.stop(time + 0.045);
+  }
+
+  previewDrum(snap: StudioStateSnapshot, lane: DrumLaneId) {
+    const ctx = this.ensureContext();
+    this.updateLive(snap);
+    if (!this.graph) return;
+    const kit = snap.spec.kit || STYLES[snap.spec.genre].kit;
+    playDrumHit(kit, lane, ctx, this.graph.tracks.drums, ctx.currentTime + 0.01, 0.8);
+  }
+
+  private scheduleLoop() {
+    if (!this.playing || !this.ctx || !this.graph || !this.snapshot) return;
+    const snap = this.snapshot;
+    const { song, spec } = snap;
+    const style = STYLES[spec.genre];
+    const effBpm = spec.bpm * this.playbackRate;
+    const stepSec = 60 / (effBpm * 4);
+    const ahead = 0.18;
+    const now = this.ctx.currentTime;
+    const targetTracks = this.sessionBuses || this.graph.tracks;
+
+    while (true) {
+      const stepTime = this.startAudioTime + (this.nextStep - this.startStep) * stepSec;
+      if (stepTime > now + ahead) break;
+
+      let wrappedStep: number;
+      if (this.loopSectionRange) {
+        const { startStep, endStep } = this.loopSectionRange;
+        const len = Math.max(1, endStep - startStep);
+        wrappedStep = startStep + (Math.max(0, this.nextStep - startStep) % len);
+      } else if (this.loop) {
+        wrappedStep = this.nextStep % song.T;
+      } else {
+        if (this.nextStep >= song.T) {
+          this.finished = true;
+          this.endTime = stepTime + 0.4;
+          break;
+        }
+        wrappedStep = this.nextStep;
+      }
+
+      const windowStart = wrappedStep;
+      const windowEnd = wrappedStep + 1;
+      const baseTime = stepTime;
+
+      if (this.metronomeEnabled && wrappedStep % 4 === 0) {
+        const clickTime = Math.max(now + 0.005, baseTime);
+        this.playMetronomeClick(clickTime, wrappedStep % 16 === 0);
+      }
+
+      const kit = spec.kit || style.kit;
+      const human = spec.humanize * 0.012;
+      const swP = style.swingP || 2;
+
+      for (const track of TRACKS) {
+        const dst = targetTracks[track];
+        const evs = song.tracks[track];
+        for (let i = 0; i < evs.length; i++) {
+          const ev = evs[i];
+          if (ev.t < windowStart || ev.t >= windowEnd) continue;
+          const warped = swingWarp(ev.t, spec.swing, swP);
+          const dt = (warped - windowStart) * stepSec;
+          const jitter = track === 'drums' && ev.lane === 'kick' ? 0 : (Math.random() - 0.5) * human;
+          const tPlay = Math.max(now + 0.006, baseTime + dt + jitter);
+          const durSec = Math.max(0.04, ev.d * stepSec);
+          const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.92);
+
+          if (track === 'drums') {
+            playDrumHit(kit, ev.lane || 'kick', this.ctx, dst, tPlay, vel, ev.p);
+            if (ev.lane === 'kick' && style.sidechain > 0) {
+              this.graph.duckSidechain(tPlay, style.sidechain, effBpm);
+            }
+          } else if (track === 'fx') {
+            playFxEvent(ev.kind || 'impact', this.ctx, dst, tPlay, durSec, vel);
+          } else {
+            const patch = spec.patches[track] || style[track].patch[0];
+            let noteDst: AudioNode = dst;
+            if (ev.pan && Math.abs(ev.pan) > 0.02) {
+              const panner = this.ctx.createStereoPanner();
+              panner.pan.setValueAtTime(clamp(ev.pan, -0.95, 0.95), tPlay);
+              panner.connect(dst);
+              noteDst = panner;
+            }
+            playPatch(patch, this.ctx, noteDst, mtof(ev.n), tPlay, durSec, vel, {
+              from: ev.from ? mtof(ev.from) : undefined,
+            });
+          }
+        }
+      }
+
+      this.nextStep++;
+    }
+  }
+}
+
+export const Engine = new StudioAudioEngine();
+
+export async function renderSongOffline(
+  snap: StudioStateSnapshot,
+  opts: { only?: TrackId | 'texture' } = {}
+): Promise<AudioBuffer> {
+  const { song, spec, mix, master, tex, eq } = snap;
+  const style = STYLES[spec.genre];
+  const sr = 44100;
+  const stepSec = 60 / (spec.bpm * 4);
+  const totalSec = song.T * stepSec + 2.5;
+  const off = new OfflineAudioContext(2, Math.ceil(totalSec * sr), sr);
+  const graph = createMasterGraph(off, false);
+
+  graph.update({ spec, mix, master, texLevel: tex, eq });
+  if (opts.only) {
+    for (const t of TRACKS) {
+      graph.tracks[t].gain.value = opts.only === t ? clamp(mix[t].vol, 0, 1) * 0.74 : 0;
+    }
+    if (opts.only === 'texture') graph.startTexture(spec.texture);
+  } else {
+    graph.startTexture(spec.texture);
+  }
+
+  const kit = spec.kit || style.kit;
+  const swP = style.swingP || 2;
+
+  for (const track of TRACKS) {
+    if (opts.only && opts.only !== track) continue;
+    const dst = graph.tracks[track];
+    for (const ev of song.tracks[track]) {
+      const tPlay = 0.02 + swingWarp(ev.t, spec.swing, swP) * stepSec;
+      const durSec = Math.max(0.04, ev.d * stepSec);
+      const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.92);
+
+      if (track === 'drums') {
+        playDrumHit(kit, ev.lane || 'kick', off, dst, tPlay, vel, ev.p);
+        if (ev.lane === 'kick' && style.sidechain > 0) {
+          graph.duckSidechain(tPlay, style.sidechain, spec.bpm);
+        }
+      } else if (track === 'fx') {
+        playFxEvent(ev.kind || 'impact', off, dst, tPlay, durSec, vel);
+      } else {
+        const patch = spec.patches[track] || style[track].patch[0];
+        let noteDst: AudioNode = dst;
+        if (ev.pan && Math.abs(ev.pan) > 0.02) {
+          const panner = off.createStereoPanner();
+          panner.pan.setValueAtTime(clamp(ev.pan, -0.95, 0.95), tPlay);
+          panner.connect(dst);
+          noteDst = panner;
+        }
+        playPatch(patch, off, noteDst, mtof(ev.n), tPlay, durSec, vel, {
+          from: ev.from ? mtof(ev.from) : undefined,
+        });
+      }
+    }
+  }
+
+  return await off.startRendering();
+}

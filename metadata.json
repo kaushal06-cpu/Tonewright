@@ -1,0 +1,8 @@
+{
+  "name": "Tonewright",
+  "description": "Studio AI music composer that translates detailed text prompts into custom multi-track arrangements, interactive piano roll and drum patterns, and clean studio-mastered WAV/MIDI audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

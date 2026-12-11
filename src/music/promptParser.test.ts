@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { describeSpec, generateUnlimitedPrompt, mergeAISpec, normalizeSpec, parseKey, parsePrompt, slug } from './promptParser';
+import { EXAMPLE_PROMPTS } from './styles';
+
+test('parseKey extracts note pitch class, accidentals, and scale quality', () => {
+  assert.deepEqual(parseKey('melancholy track in F# minor'), { pc: 6, quality: 'minor' });
+  assert.deepEqual(parseKey('smooth jam in D dorian'), { pc: 2, quality: 'dorian' });
+  assert.deepEqual(parseKey('bright song in Bb major'), { pc: 10, quality: 'major' });
+  assert.equal(parseKey('just vibes with no key'), null);
+});
+
+test('parsePrompt honors explicit BPM, genre, instruments, texture, and drumless cue', () => {
+  const spec = parsePrompt(
+    'Warm neo-soul groove at 96 BPM in E dorian with Rhodes electric piano, humming vocal melody, upright bass, gentle rain, no drums'
+  );
+  assert.equal(spec.genre, 'neosoul');
+  assert.equal(spec.bpm, 96);
+  assert.equal(spec.keyPc, 4);
+  assert.equal(spec.scale, 'dorian');
+  assert.equal(spec.patches.chords, 'epiano');
+  assert.equal(spec.patches.lead, 'vocalhum');
+  assert.equal(spec.patches.bass, 'upright');
+  assert.equal(spec.texture, 'rain');
+  assert.equal(spec.drums, false);
+  assert.equal(spec.chordQuality, 'ninth');
+
+  const neoPrompt = parsePrompt(
+    'Warm neo-soul groove at 96 BPM with lush Rhodes electric piano, mellow brass swells, humming vocal melody, deep clean sub bass'
+  );
+  assert.equal(neoPrompt.patches.chords, 'epiano');
+  assert.equal(neoPrompt.patches.lead, 'vocalhum');
+  assert.equal(neoPrompt.patches.bass, 'sub808');
+});
+
+test('parsePrompt recognizes Hindustani raga and tabla percussion', () => {
+  const spec = parsePrompt('Raga Yaman at dusk, sitar and tabla over a tanpura drone, slow alap into teental');
+  assert.equal(spec.genre, 'hindustani');
+  assert.equal(spec.scale, 'lydian');
+  assert.equal(spec.patches.lead, 'sitar');
+  assert.equal(spec.patches.arp, 'tanpura');
+  assert.equal(spec.kit, 'tabla');
+  assert.equal(spec.drums, true);
+});
+
+test('mergeAISpec converts 1-indexed progressions, clamps warmth/patterns, and preserves bespoke leadPhrase', () => {
+  const base = parsePrompt('Chill neo-soul track at 90 BPM');
+  const merged = mergeAISpec(base, {
+    title: 'Velvet Horizon',
+    genre: 'neosoul',
+    bpm: 94,
+    key: 'F',
+    scale: 'dorian',
+    chordQuality: 'ninth',
+    progression: [2, 5, 1, 6],
+    bridgeProgression: [4, 3, 2, 5],
+    energy: 55,
+    complexity: 68,
+    brightness: 72,
+    space: 48,
+    echo: 28,
+    warmth: 99, // intentionally excessive -> should cap cleanly
+    width: 70,
+    swing: 52,
+    texture: 'vinyl',
+    drums: true,
+    bass: 'fretless',
+    chords: 'epiano',
+    pad: 'choir',
+    arp: 'kalimba',
+    lead: 'vocalhum',
+    bassPattern16: 'X..x..o...X..o..',
+    chordPattern16: 'X.....o...x.....',
+    customDrumPattern: {
+      kick: 'X.....o...X.....',
+      snare: '....X.......X...',
+    },
+    leadPhrase: [
+      { step: 0, degreeOffset: 0, durSteps: 4, vel: 0.9 },
+      { step: 6, degreeOffset: 2, durSteps: 6, vel: 0.8 },
+    ],
+  });
+
+  assert.equal(merged.title, 'Velvet Horizon');
+  assert.equal(merged.keyPc, 5);
+  assert.equal(merged.scale, 'dorian');
+  assert.deepEqual(merged.progression, [1, 4, 0, 5]);
+  assert.deepEqual(merged.bridgeProgression, [3, 2, 1, 4]);
+  assert.ok(merged.warmth <= 0.65);
+  assert.equal(merged.patches.lead, 'vocalhum');
+  assert.equal(merged.patches.bass, 'fretless');
+  assert.equal(merged.bassPattern16?.length, 16);
+  assert.equal(merged.leadPhrase?.length, 2);
+  assert.equal(merged.customDrumPattern?.kick, 'X.....o...X.....');
+});
+
+test('mergeAISpec locks explicit user BPM, key, and drumless request even if AI drifts', () => {
+  const base = parsePrompt('Melancholy jazz waltz in F# minor at 112 BPM with upright bass, tenor sax, no drums');
+  const merged = mergeAISpec(base, {
+    bpm: 138,
+    key: 'C',
+    scale: 'major',
+    drums: true,
+    verseLeadPhrase: [{ step: 0, degreeOffset: 0, durSteps: 4, vel: 0.72 }],
+    chorusLeadPhrase: [{ step: 0, degreeOffset: 4, durSteps: 6, vel: 0.92 }],
+    sectionOverrides: [{ sectionType: 'intro', drums: false, bass: false, intensity: 30 }],
+  });
+
+  assert.equal(merged.bpm, 112);
+  assert.equal(merged.keyPc, 6);
+  assert.equal(merged.scale, 'minor');
+  assert.equal(merged.drums, false);
+  assert.equal(merged.verseLeadPhrase?.length, 1);
+  assert.equal(merged.chorusLeadPhrase?.length, 1);
+  assert.equal(merged.sectionOverrides?.intro?.bass, false);
+});
+
+test('generateUnlimitedPrompt synthesizes fresh original prompts not drawn from EXAMPLE_PROMPTS', () => {
+  const exampleSet = new Set(EXAMPLE_PROMPTS.map((p) => p.trim().toLowerCase()));
+  const seen = new Set<string>();
+  const recent: string[] = [];
+
+  for (let i = 0; i < 18; i++) {
+    const p = generateUnlimitedPrompt(recent);
+    assert.ok(p.length > 35, `Expected descriptive prompt, got "${p}"`);
+    assert.ok(/\b\d{2,3}\s*BPM\b/.test(p), `Expected explicit BPM in "${p}"`);
+    assert.ok(!exampleSet.has(p.trim().toLowerCase()), `Must not return static EXAMPLE_PROMPTS item: "${p}"`);
+    seen.add(p);
+    recent.push(p);
+  }
+  assert.ok(seen.size >= 15, `Expected high uniqueness across 18 runs, got ${seen.size}`);
+});
+
+test('normalizeSpec validates bar lengths, keyPc bounds, and invalid patches', () => {
+  const s = normalizeSpec({
+    bpm: 999,
+    keyPc: -2,
+    bars: 99,
+    patches: { lead: 'nonexistent_patch', bass: 'sub808' },
+  });
+  assert.equal(s.bpm, 210);
+  assert.equal(s.keyPc, 10);
+  assert.equal(s.bars, 32);
+  assert.equal(s.patches.bass, 'sub808');
+  assert.equal(s.patches.lead, undefined);
+});
+
+test('describeSpec and slug produce readable summaries and clean filenames', () => {
+  const spec = parsePrompt('Warm lo-fi in C minor');
+  const desc = describeSpec(spec);
+  assert.ok(desc.includes('BPM'));
+  assert.equal(slug('Velvet Horizon! #2'), 'velvet-horizon-2');
+});
