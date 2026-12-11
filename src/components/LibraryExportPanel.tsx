@@ -1,6 +1,9 @@
-import { Copy, Download, FileCode, FolderOpen, Music, Trash2, Upload } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ClipboardPaste, Copy, Download, FileCode, FolderOpen, Music, Trash2, Upload } from 'lucide-react';
+import { ClipboardPasteAssist } from './ClipboardPasteAssist';
 import { STYLES } from '../music/styles';
 import type { LibraryEntry } from '../types/music';
+import { readClipboardText } from '../utils/clipboard';
 
 interface LibraryExportPanelProps {
   library: LibraryEntry[];
@@ -10,7 +13,7 @@ interface LibraryExportPanelProps {
   exportHint: string;
   onChangeShareCodeInput: (val: string) => void;
   onCopyShareCode: () => void;
-  onLoadShareCode: () => void;
+  onLoadShareCode: (codeOverride?: string) => void;
   onOpenLibraryItem: (entry: LibraryEntry) => void;
   onDeleteLibraryItem: (id: string) => void;
   onToggleIncludeStems: (val: boolean) => void;
@@ -35,6 +38,25 @@ export function LibraryExportPanel({
   onExportWav,
   onExportJson,
 }: LibraryExportPanelProps) {
+  const [pasteAssistOpen, setPasteAssistOpen] = useState(false);
+  const [pasteInternalFallback, setPasteInternalFallback] = useState<string | null>(null);
+  const shareRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const handlePasteShareCode = async (loadAfter = false) => {
+    shareRef.current?.focus();
+    const res = await readClipboardText();
+    if (res.status === 'ok' && res.text !== null) {
+      setPasteAssistOpen(false);
+      onChangeShareCodeInput(res.text);
+      if (loadAfter) {
+        onLoadShareCode(res.text);
+      }
+      return;
+    }
+    setPasteInternalFallback(res.internalFallback);
+    setPasteAssistOpen(true);
+  };
+
   return (
     <section
       id="library-section"
@@ -107,9 +129,14 @@ export function LibraryExportPanel({
               Share Code
             </p>
             <textarea
+              ref={shareRef}
               aria-label="Share code"
               value={shareCodeInput}
-              onChange={(e) => onChangeShareCodeInput(e.target.value)}
+              onPaste={() => setPasteAssistOpen(false)}
+              onChange={(e) => {
+                setPasteAssistOpen(false);
+                onChangeShareCodeInput(e.target.value);
+              }}
               placeholder="Paste a Tonewright TW2:... share code here, or copy the code for the active track."
               rows={3}
               spellCheck={false}
@@ -126,13 +153,39 @@ export function LibraryExportPanel({
               </button>
               <button
                 type="button"
-                onClick={onLoadShareCode}
+                onClick={() => void handlePasteShareCode(false)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-fg2)] whitespace-nowrap"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                Paste
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (shareCodeInput.trim()) {
+                    onLoadShareCode();
+                  } else {
+                    void handlePasteShareCode(true);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-fg2)] whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
                 Load pasted code
               </button>
             </div>
+            <ClipboardPasteAssist
+              open={pasteAssistOpen}
+              label="Paste TW2:... share code here"
+              internalFallback={pasteInternalFallback}
+              onPasteText={(txt) => {
+                onChangeShareCodeInput(txt);
+                if (txt.trim().startsWith('TW')) {
+                  onLoadShareCode(txt);
+                }
+              }}
+              onClose={() => setPasteAssistOpen(false)}
+            />
           </div>
 
           <div className="pt-2 border-t border-[var(--tw-line)] space-y-2.5">

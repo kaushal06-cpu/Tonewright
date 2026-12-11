@@ -297,3 +297,24 @@ test('buildSoloMidi encodes valid MThd MIDI header and tempo track for solo inst
   assert.equal(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]), 'MThd');
   assert.ok(bytes.length > 40);
 });
+
+test('generateSong honors 3/4 and 6/8 12-step bars and keeps solo acoustic cultural leads audible in intro/outro', () => {
+  const waltzSpec = parsePrompt('Classical piano waltz in 3/4 time, 12 bars at 90 BPM', { mixModern: false });
+  const waltzSong = generateSong(waltzSpec, 'waltz-seed');
+  assert.equal(waltzSong.bars, 12);
+  assert.equal(waltzSong.stepsPerBar, 12);
+  assert.equal(waltzSong.T, 12 * 12);
+  assert.equal(songDurationSeconds(12, 90, '3/4'), 24);
+
+  const soloBansuri = parsePrompt('Pure traditional bansuri meditation over tanpura drone', { mixModern: false });
+  const bansuriSong = generateSong(soloBansuri, 'bansuri-seed');
+  const intro = bansuriSong.sections[0];
+  const outro = bansuriSong.sections[bansuriSong.sections.length - 1];
+  const spb = bansuriSong.stepsPerBar || 16;
+  const introLeads = bansuriSong.tracks.lead.filter((e) => e.t >= intro.start * spb && e.t < (intro.start + intro.bars) * spb);
+  const outroLeads = bansuriSong.tracks.lead.filter((e) => e.t >= outro.start * spb && e.t < (outro.start + outro.bars) * spb);
+  assert.ok(introLeads.length > 0, 'Expected solo bansuri lead to remain audible in intro');
+  assert.ok(outroLeads.length > 0, 'Expected solo bansuri lead to remain audible in outro');
+  assert.equal(bansuriSong.tracks.fx.length, 0, 'Pure bansuri meditation must not emit synthetic EDM FX');
+});
+

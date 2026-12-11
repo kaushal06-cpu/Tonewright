@@ -262,3 +262,41 @@ test('parsePrompt recognizes newly expanded Indian and global instruments', () =
   assert.equal(bulbulSpec.patches.lead, 'bulbul');
   assert.equal(bulbulSpec.patches.bass, 'tuba');
 });
+
+test('parsePrompt enforces cultural purity, explicit meters, bar lengths, inline notes, and does not misread piano as drumless', () => {
+  const pianoBeats = parsePrompt('Upbeat solo piano and drums groove in C major at 110 BPM');
+  assert.equal(pianoBeats.drums, true, 'piano ending in "no " must not trigger drumless mode');
+
+  const arabOud = parsePrompt('Traditional Middle Eastern oud and darbuka performance in D phrygian', {
+    mixModern: false,
+  });
+  assert.equal(arabOud.patches.lead, 'oud');
+  assert.equal(arabOud.kit, 'darbuka');
+  assert.notEqual(arabOud.patches.bass, 'sub808');
+  assert.notEqual(arabOud.patches.pad, 'warmpad');
+
+  const silkRoad = parsePrompt('Classical Chinese guzheng and erhu meditation at 72 BPM', {
+    mixModern: false,
+  });
+  assert.equal(silkRoad.patches.arp, 'guzheng');
+  assert.equal(silkRoad.patches.lead, 'erhu');
+  assert.notEqual(silkRoad.patches.bass, 'sinebass');
+  assert.notEqual(silkRoad.patches.pad, 'warmpad');
+
+  const waltzSpec = parsePrompt('Romantic piano and strings waltz in 3/4 time, 24 bars at 96 BPM');
+  assert.equal(waltzSpec.timeSignature, '3/4');
+  assert.equal(waltzSpec.bars, 24);
+  assert.equal(waltzSpec.hasExplicitLength, true);
+
+  const sixEightSpec = parsePrompt('Irish jig in 6/8 time, 12 bars with tin whistle flute');
+  assert.equal(sixEightSpec.timeSignature, '6/8');
+  assert.equal(sixEightSpec.bars, 12);
+
+  const inlineNotes = parsePrompt('Hindustani bansuri melody notes: C4 D4 E4 G4 A4');
+  assert.ok(inlineNotes.exactMelody && inlineNotes.exactMelody.length >= 5);
+  assert.deepEqual(
+    inlineNotes.exactMelody.slice(0, 5).map((n) => n.midi),
+    [60, 62, 64, 67, 69]
+  );
+});
+

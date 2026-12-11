@@ -5,12 +5,14 @@ import {
   Download,
   FileText,
   Moon,
+  Music2,
   Pause,
   Piano,
   Play,
   Redo2,
   Repeat,
   Shuffle,
+  SlidersHorizontal,
   Square,
   Sun,
   Trash2,
@@ -22,6 +24,8 @@ import {
   LoopSectionIcon,
   PrismSurpriseIcon,
 } from './components/StudioIcons';
+import { ClipboardPasteAssist } from './components/ClipboardPasteAssist';
+import { readClipboardText, writeClipboardText } from './utils/clipboard';
 import { Engine, renderSongOffline, type StudioStateSnapshot } from './audio/engine';
 import { ArrangementPanel } from './components/ArrangementPanel';
 import { BeatLabPanel } from './components/BeatLabPanel';
@@ -170,6 +174,7 @@ export default function App() {
   );
 
   // UI Workspace State
+  const [mobileTab, setMobileTab] = useState<'compose' | 'play' | 'keys' | 'mix'>('compose');
   const [activeTab, setActiveTab] = useState<'arrangement' | 'pianoroll' | 'beatlab' | 'sheet'>('arrangement');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [pastedNotesText, setPastedNotesText] = useState('');
@@ -226,6 +231,9 @@ export default function App() {
   const recentSurprisesRef = useRef<string[]>([]);
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const workspaceSectionRef = useRef<HTMLElement | null>(null);
+  const promptBoxRef = useRef<HTMLTextAreaElement | null>(null);
+  const [promptPasteAssist, setPromptPasteAssist] = useState(false);
+  const [promptInternalFallback, setPromptInternalFallback] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -258,16 +266,17 @@ export default function App() {
     Engine.playbackRate = playbackRate;
     Engine.loop = loop;
     Engine.metronomeEnabled = metronomeOn;
+    const spb = song.stepsPerBar || 16;
     if (loopSection) {
       const targetSec = song.sections[loopSectionIdx] || song.sections[0];
       Engine.loopSectionRange = targetSec
-        ? { startStep: targetSec.start * 16, endStep: (targetSec.start + targetSec.bars) * 16 }
+        ? { startStep: targetSec.start * spb, endStep: (targetSec.start + targetSec.bars) * spb }
         : null;
     } else {
       Engine.loopSectionRange = null;
     }
     Engine.updateLive(snapshot);
-  }, [snapshot, playbackRate, loop, metronomeOn, loopSection, loopSectionIdx, song.sections]);
+  }, [snapshot, playbackRate, loop, metronomeOn, loopSection, loopSectionIdx, song.sections, song.stepsPerBar]);
 
   const regenerateSong = useCallback(
     (
@@ -371,13 +380,14 @@ export default function App() {
 
       if (now - lastUiUpdate > 65) {
         lastUiUpdate = now;
-        const totalS = songDurationSeconds(snap.song.bars, snap.spec.bpm);
+        const spb = snap.song.stepsPerBar || 16;
+        const totalS = songDurationSeconds(snap.song.bars, snap.spec.bpm, snap.spec.timeSignature);
         const frac = clamp(pos / Math.max(1, snap.song.T), 0, 1);
         setCurTimeSec(frac * totalS);
         const absStep = Math.floor(clamp(pos, 0, Math.max(0, snap.song.T - 1)));
         setCurAbsStep(absStep);
 
-        const bar = Math.floor(absStep / 16);
+        const bar = Math.floor(absStep / spb);
         const sec =
           snap.song.sections.find((s) => bar >= s.start && bar < s.start + s.bars) ||
           snap.song.sections[snap.song.sections.length - 1];
@@ -387,8 +397,8 @@ export default function App() {
         const cIdx = Math.floor(relBar / sec.chordStepBars) % Math.max(1, sec.chords.length);
         setCurChordIdx(cIdx);
 
-        const step16 = absStep % 16;
-        setCurBeatStep(Engine.playing && sec.idx === selBeatSec ? step16 : null);
+        const stepInBar = absStep % spb;
+        setCurBeatStep(Engine.playing && sec.idx === selBeatSec ? stepInBar : null);
 
         if (Engine.playing && followBeat && selBeatSec !== sec.idx) {
           setSelBeatSec(sec.idx);
@@ -450,14 +460,14 @@ export default function App() {
   const handleSeek = useCallback((step: number) => {
     Engine.seek(snapshotRef.current, step);
     playheadRef.current = step;
-    const totalS = songDurationSeconds(song.bars, spec.bpm);
+    const totalS = songDurationSeconds(song.bars, spec.bpm, spec.timeSignature);
     const targetSec = (step / Math.max(1, song.T)) * totalS;
     setCurTimeSec(targetSec);
     const vid = videoPreviewRef.current;
     if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
       vid.currentTime = targetSec % vid.duration;
     }
-  }, [song.bars, song.T, spec.bpm]);
+  }, [song.bars, song.T, spec.bpm, spec.timeSignature]);
 
   const runMediaScoring = useCallback(
     async (prepared: PreparedMediaPayload) => {
@@ -479,13 +489,20 @@ export default function App() {
 
       const freshSeed = newSeed();
       let basePrompt = `Musical composition inspired by ${prepared.fileName}`;
-      let baseSpec = parsePrompt(basePrompt, { salt: freshSeed, mixModern });
+      // Clean AI base spec without heuristic explicitLayers/patches so Gemini's genuine visual & audio analysis drives orchestration
+      let aiBaseSpec = normalizeSpec({
+        prompt: basePrompt,
+        bpm: spec.bpm,
+        bars: spec.bars,
+        mixModern,
+      });
+      let localFallbackSpec = parsePrompt(basePrompt, { salt: freshSeed, mixModern });
 
       if (prepared.decodedAudio?.hasAudio && prepared.decodedAudio.notes.length > 0) {
         const da = prepared.decodedAudio;
         basePrompt = `Decoded musical arrangement from "${prepared.fileName}" at ${da.bpm} BPM in ${NOTE_NAMES[da.keyPc]} ${SCALE_LABEL[da.scale]} (${da.notes.length} exact decoded notes)`;
-        baseSpec = normalizeSpec({
-          ...baseSpec,
+        localFallbackSpec = normalizeSpec({
+          ...localFallbackSpec,
           prompt: basePrompt,
           title: prepared.fileName.replace(/\.[^.]+$/, '').slice(0, 42) || 'Decoded Track',
           notes: `Exact note-by-note transcription (${da.notes.length} notes) extracted from uploaded ${prepared.kind}.`,
@@ -504,6 +521,16 @@ export default function App() {
             bass: 'upright',
           },
         });
+        aiBaseSpec = normalizeSpec({
+          ...aiBaseSpec,
+          prompt: basePrompt,
+          bpm: da.bpm,
+          keyPc: da.keyPc,
+          scale: da.scale,
+          bars: da.bars,
+          exactMelody: da.notes,
+          exactChords: da.exactChords,
+        });
       } else if (prepared.visualDirection) {
         const vd = prepared.visualDirection;
         basePrompt = vd.promptText;
@@ -511,7 +538,7 @@ export default function App() {
         const autoBars = vidDur > 0
           ? clamp(Math.ceil(((vidDur * vd.bpm) / 60) / 4 / 4) * 4, 8, 64)
           : spec.bars;
-        baseSpec = normalizeSpec({
+        localFallbackSpec = normalizeSpec({
           ...parsePrompt(vd.promptText, { salt: freshSeed, mixModern }),
           prompt: vd.promptText,
           title: vd.title,
@@ -529,9 +556,15 @@ export default function App() {
           bars: autoBars,
           patches: vd.patches,
         });
+        aiBaseSpec = normalizeSpec({
+          prompt: `Visual soundtrack for "${prepared.fileName}"`,
+          bars: autoBars,
+          bpm: vd.bpm,
+          mixModern,
+        });
       }
 
-      let nextSpec = baseSpec;
+      let nextSpec = localFallbackSpec;
       let summaryText =
         prepared.visualDirection?.sceneSummary ||
         (prepared.decodedAudio?.hasAudio
@@ -562,9 +595,9 @@ export default function App() {
               imageMimeType: prepared.imageMimeType,
               frames: prepared.videoFrames?.map((f) => ({ mimeType: f.mimeType, base64: f.base64 })),
               dspSummary,
-              visualStats: prepared.visualStats,
               videoMetadata: prepared.videoMetadata,
-              bars: baseSpec.bars,
+              bars: aiBaseSpec.bars,
+              mixModern,
             }),
           });
           const data = (await resp.json()) as {
@@ -580,10 +613,15 @@ export default function App() {
             throw new Error(data.error || `Server error (${resp.status})`);
           }
           if (data.plan) {
-            nextSpec = mergeAISpec(baseSpec, data.plan);
+            const planModern =
+              typeof data.plan.recommendedMixModern === 'boolean'
+                ? data.plan.recommendedMixModern
+                : mixModern;
             if (typeof data.plan.recommendedMixModern === 'boolean') {
               setMixModern(data.plan.recommendedMixModern);
             }
+            const merged = mergeAISpec(aiBaseSpec, data.plan);
+            nextSpec = applyMixModeToSpec({ ...merged, mixModern: planModern }, planModern);
             if (data.plan.sceneSummary) {
               summaryText = data.plan.sceneSummary;
               nextSpec = { ...nextSpec, notes: data.plan.sceneSummary, prompt: data.plan.sceneSummary };
@@ -721,7 +759,7 @@ export default function App() {
 
       const freshSeed = newSeed();
       let nextSpec = parsePrompt(text, { salt: freshSeed, mixModern });
-      if (!nextSpec.customSections?.length) {
+      if (!nextSpec.hasExplicitLength && !nextSpec.customSections?.length) {
         nextSpec.bars = spec.bars;
       }
       nextSpec.prompt = text;
@@ -731,7 +769,7 @@ export default function App() {
           const resp = await fetch('/api/compose-plan', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: text, bars: spec.bars, mixModern }),
+            body: JSON.stringify({ prompt: text, bars: nextSpec.bars, mixModern }),
           });
           const data = (await resp.json()) as {
             plan?: RawAIPlan | null;
@@ -1008,6 +1046,7 @@ export default function App() {
 
   const handleClearBeatSection = () => {
     pushHistory();
+    const spb = song.stepsPerBar || 16;
     const sec = song.sections[selBeatSec] || song.sections[0];
     const keys = sec.drums.twoBar ? [`${sec.idx}:b`, `${sec.idx}:a`] : [String(sec.idx)];
     const nextEdits: DrumEditsMap = { ...drumEdits };
@@ -1015,11 +1054,11 @@ export default function App() {
       nextEdits[k] = {};
       (['kick', 'snare', 'clap', 'hat', 'ohat', 'perc'] as DrumLaneId[]).forEach((l) => {
         nextEdits[k][l] = {};
-        for (let s = 0; s < 16; s++) nextEdits[k][l][String(s)] = 0;
+        for (let s = 0; s < spb; s++) nextEdits[k][l][String(s)] = 0;
       });
     });
     (['kick', 'snare', 'clap', 'hat', 'ohat', 'perc'] as DrumLaneId[]).forEach((l) => {
-      for (let s = 0; s < 16; s++) {
+      for (let s = 0; s < spb; s++) {
         sec.drums.base[l][s] = 0;
         sec.drums.alt[l][s] = 0;
       }
@@ -1093,17 +1132,18 @@ export default function App() {
   };
 
   const handleCopyBarToNext = (track: ManualNoteEdit['track'], barIdx: number) => {
-    const start = barIdx * 16;
-    const nextStart = (barIdx + 1) * 16;
+    const spb = song.stepsPerBar || 16;
+    const start = barIdx * spb;
+    const nextStart = (barIdx + 1) * spb;
     if (nextStart >= song.T) return;
     const barManuals = manualNotes.filter(
-      (m) => m.track === track && m.t >= start && m.t < start + 16
+      (m) => m.track === track && m.t >= start && m.t < start + spb
     );
     const sourceNotes =
       barManuals.length > 0
         ? barManuals.map((m) => ({ t: m.t - start, d: m.d, n: m.n, v: m.v }))
         : song.tracks[track]
-            .filter((e) => e.t >= start && e.t < start + 16)
+            .filter((e) => e.t >= start && e.t < start + spb)
             .map((e) => ({ t: Math.round(e.t - start), d: e.d, n: e.n, v: e.v }));
     if (!sourceNotes.length) {
       showToast('No notes in this bar to copy.');
@@ -1111,7 +1151,7 @@ export default function App() {
     }
     pushHistory();
     const cleanedNext = manualNotes.filter(
-      (m) => !(m.track === track && m.t >= nextStart && m.t < nextStart + 16)
+      (m) => !(m.track === track && m.t >= nextStart && m.t < nextStart + spb)
     );
     const copies: ManualNoteEdit[] = sourceNotes.map((n, idx) => ({
       id: `copy-${track}-${nextStart + n.t}-${n.n}-${idx}-${Date.now()}`,
@@ -1131,9 +1171,10 @@ export default function App() {
     const generated = generateBarMotifNotes(song, spec, barIdx, track);
     if (!generated.length) return;
     pushHistory();
-    const start = barIdx * 16;
+    const spb = song.stepsPerBar || 16;
+    const start = barIdx * spb;
     const cleaned = manualNotes.filter(
-      (m) => !(m.track === track && m.t >= start && m.t < start + 16)
+      (m) => !(m.track === track && m.t >= start && m.t < start + spb)
     );
     const nextManual = [...cleaned, ...generated];
     setManualNotes(nextManual);
@@ -1447,24 +1488,33 @@ export default function App() {
     return out;
   }, [playing, song.tracks, pianoRollTrack, curAbsStep]);
 
+  const spb = song.stepsPerBar || 16;
+  const beatDiv = spec.timeSignature === '6/8' ? 6 : 4;
   const promptWords = useMemo(() => (prompt.trim().match(/\S+/g) || []).length, [prompt]);
-  const totalSec = songDurationSeconds(song.bars, spec.bpm);
+  const totalSec = songDurationSeconds(song.bars, spec.bpm, spec.timeSignature);
   const currentSec = song.sections[curSectionIdx] || song.sections[0];
-  const meterBar = Math.floor(curAbsStep / 16) + 1;
-  const meterBeat = Math.floor((curAbsStep % 16) / 4) + 1;
-  const meterSub = (curAbsStep % 4) + 1;
+  const meterBar = Math.floor(curAbsStep / spb) + 1;
+  const meterBeat = Math.floor((curAbsStep % spb) / beatDiv) + 1;
+  const meterSub = (curAbsStep % beatDiv) + 1;
+
+  const switchMobileTab = (next: 'compose' | 'play' | 'keys' | 'mix') => {
+    setMobileTab(next);
+    if (next === 'keys') setKeyboardOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   return (
     <div className="min-h-screen bg-[var(--tw-bg)] text-[var(--tw-fg)]">
       {/* Strict 1-Row 3-Zone Top Bar */}
-      <header className="border-b border-[var(--tw-line)] bg-[var(--tw-panel)]">
-        <div className="max-w-6xl mx-auto px-4 md:px-6 h-16 flex items-center justify-between gap-8">
+      <header className="sticky md:static top-0 z-30 border-b border-[var(--tw-line)] bg-[var(--tw-panel)]/95 md:bg-[var(--tw-panel)] backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Brand wordmark only */}
           <a
             href="#compose-section"
-            className="inline-flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-[var(--tw-fg)] whitespace-nowrap shrink-0"
+            onClick={() => setMobileTab('compose')}
+            className="inline-flex items-center gap-2 font-display text-lg md:text-xl font-extrabold tracking-tight text-[var(--tw-fg)] whitespace-nowrap shrink-0"
           >
-            <svg width="26" height="26" viewBox="0 0 34 34" fill="none" aria-hidden="true" className="text-[var(--tw-accent)]">
+            <svg width="24" height="24" viewBox="0 0 34 34" fill="none" aria-hidden="true" className="text-[var(--tw-accent)]">
               <rect x="2" y="13" width="3.5" height="8" rx="1.7" fill="currentColor" />
               <rect x="8" y="8" width="3.5" height="18" rx="1.7" fill="currentColor" />
               <rect x="14" y="3" width="3.5" height="28" rx="1.7" fill="currentColor" />
@@ -1490,27 +1540,38 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Quick Mobile Transport + Primary Export Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-label={playing ? 'Pause playback' : 'Play current arrangement'}
+              onClick={handlePlayPause}
+              className="md:hidden inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg)] whitespace-nowrap"
+            >
+              {playing ? <Pause className="w-3.5 h-3.5 text-[var(--tw-accent)]" /> : <Play className="w-3.5 h-3.5 text-[var(--tw-accent)]" />}
+              <span>{playing ? 'Pause' : 'Play'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleExportWav}
               disabled={exporting}
-              className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] text-xs font-bold hover:brightness-105 disabled:opacity-55 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 h-8 md:h-9 px-3 md:px-4 rounded-lg bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] text-xs font-bold hover:brightness-105 disabled:opacity-55 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              {exporting ? 'Exporting...' : 'Export Mix'}
+              <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export Mix'}</span>
+              <span className="sm:hidden">{exporting ? '...' : 'WAV'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 md:px-6 py-6 space-y-5">
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 pt-3 sm:pt-5 pb-20 md:pb-6 space-y-4 sm:space-y-5">
         {/* Prompt Composer Panel */}
         <section
           id="compose-section"
           aria-label="Prompt Composer"
-          className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-5 md:p-6 space-y-4"
+          className={`${mobileTab === 'compose' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="prompt-box" className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-muted)]">
@@ -1522,10 +1583,13 @@ export default function App() {
           </div>
 
           <textarea
+            ref={promptBoxRef}
             id="prompt-box"
             rows={3}
             value={prompt}
+            onPaste={() => setPromptPasteAssist(false)}
             onChange={(e) => {
+              setPromptPasteAssist(false);
               setPrompt(e.target.value);
               setClearedPrompt(null);
             }}
@@ -1539,19 +1603,37 @@ export default function App() {
             className="w-full rounded-xl bg-[var(--tw-bg)] border border-[var(--tw-line2)] p-3.5 text-base leading-relaxed text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:border-[var(--tw-accent)] focus:outline-none resize-y"
           />
 
+          <ClipboardPasteAssist
+            open={promptPasteAssist}
+            label="Paste prompt here (tap box → Paste, or press Ctrl+V)"
+            internalFallback={promptInternalFallback}
+            onPasteText={(txt) => {
+              setPrompt(txt);
+              setClearedPrompt(null);
+              showToast('Pasted clipboard prompt');
+            }}
+            onClose={() => setPromptPasteAssist(false)}
+          />
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={async () => {
-                try {
-                  const txt = await navigator.clipboard.readText();
-                  if (txt) {
-                    setPrompt(txt);
-                    showToast('Pasted clipboard prompt');
-                  }
-                } catch {
-                  showToast('Press Ctrl+V inside the box to paste.');
+                promptBoxRef.current?.focus();
+                const res = await readClipboardText();
+                if (res.status === 'ok' && res.text !== null) {
+                  setPromptPasteAssist(false);
+                  setPrompt(res.text);
+                  setClearedPrompt(null);
+                  showToast('Pasted clipboard prompt');
+                  return;
                 }
+                if (res.status === 'empty' && !res.internalFallback) {
+                  showToast('Clipboard is empty.');
+                  return;
+                }
+                setPromptInternalFallback(res.internalFallback);
+                setPromptPasteAssist(true);
               }}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg2)] hover:text-[var(--tw-fg)] whitespace-nowrap"
             >
@@ -1661,12 +1743,12 @@ export default function App() {
                 >
                   {!(LENGTHS as readonly number[]).includes(spec.bars) && (
                     <option value={spec.bars}>
-                      {spec.bars} bars · {fmtTime(songDurationSeconds(spec.bars, spec.bpm))} (Custom)
+                      {spec.bars} bars · {fmtTime(songDurationSeconds(spec.bars, spec.bpm, spec.timeSignature))} (Custom)
                     </option>
                   )}
                   {LENGTHS.map((n) => (
                     <option key={n} value={n}>
-                      {n} bars · {fmtTime(songDurationSeconds(n, spec.bpm))}
+                      {n} bars · {fmtTime(songDurationSeconds(n, spec.bpm, spec.timeSignature))}
                     </option>
                   ))}
                 </select>
@@ -1757,6 +1839,7 @@ export default function App() {
             }}
             onOpenNotesInKeys={() => {
               setKeyboardOpen(true);
+              setMobileTab('keys');
               workspaceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }}
             onExportScoredVideo={() => void handleExportScoredVideo()}
@@ -1783,7 +1866,7 @@ export default function App() {
         {/* Active Track Player & Visualizer */}
         <section
           aria-label="Player"
-          className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-5 md:p-6 space-y-4"
+          className={`${mobileTab === 'play' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5 min-w-0 max-w-3xl">
@@ -1797,6 +1880,12 @@ export default function App() {
                 <span>{STYLES[spec.genre].label}</span>
                 <span aria-hidden="true"> · </span>
                 <span>{spec.bpm} BPM</span>
+                {spec.timeSignature && spec.timeSignature !== '4/4' && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span>{spec.timeSignature}</span>
+                  </>
+                )}
                 <span aria-hidden="true"> · </span>
                 <span>
                   {NOTE_NAMES[spec.keyPc]} {SCALE_LABEL[spec.scale]}
@@ -2049,9 +2138,9 @@ export default function App() {
           ref={workspaceSectionRef}
           id="workspace-section"
           aria-label="DAW Workspace"
-          className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-5 md:p-6 space-y-4"
+          className={`${mobileTab === 'play' || mobileTab === 'keys' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={`${mobileTab === 'keys' ? 'hidden md:flex' : 'flex'} flex-wrap items-center justify-between gap-3`}>
             <div
               role="tablist"
               aria-label="Workspace mode"
@@ -2102,42 +2191,45 @@ export default function App() {
           </div>
 
           {keyboardOpen && (
-            <ComposerKeyboardPanel
-              spec={spec}
-              activeTrack={pianoRollTrack}
-              eq={eq}
-              playing={playing}
-              getCurrentStep={() => Engine.getPosition(snapshotRef.current)}
-              totalSteps={song.T}
-              songActiveMidis={songActiveMidis}
-              pastedNotesText={pastedNotesText}
-              recordedTake={recordedTake}
-              onChangePastedNotesText={setPastedNotesText}
-              onChangeRecordedTake={setRecordedTake}
-              onChangeTrack={setPianoRollTrack}
-              onStartLiveNote={(keyId, patchName, midi, vel) =>
-                Engine.startLiveNote(keyId, snapshotRef.current, patchName, midi, vel)
-              }
-              onStopLiveNote={(keyId, sustainPedal) => Engine.stopLiveNote(keyId, sustainPedal)}
-              onReleaseSustain={() => Engine.releaseSustainedNotes()}
-              onAuditionNote={(target, midi, durSteps, vel) => {
-                const patch =
-                  target === 'lead' || target === 'chords' || target === 'arp' || target === 'bass'
-                    ? spec.patches[target] || STYLES[spec.genre][target].patch[0]
-                    : target;
-                Engine.previewNote(snapshotRef.current, patch, midi, durSteps, vel);
-              }}
-              onAuditionChord={(patchOverride, midis, durSteps, vel) => {
-                const patch =
-                  patchOverride || spec.patches.chords || STYLES[spec.genre].chords.patch[0];
-                Engine.previewChord(snapshotRef.current, patch, midis, durSteps, vel);
-              }}
-              onRecordNotes={handleRecordNotes}
-              onAppendProgressionDegree={handleAppendProgressionDegree}
-              onToast={showToast}
-            />
+            <div className={`${mobileTab === 'play' ? 'hidden md:block' : 'block'}`}>
+              <ComposerKeyboardPanel
+                spec={spec}
+                activeTrack={pianoRollTrack}
+                eq={eq}
+                playing={playing}
+                getCurrentStep={() => Engine.getPosition(snapshotRef.current)}
+                totalSteps={song.T}
+                songActiveMidis={songActiveMidis}
+                pastedNotesText={pastedNotesText}
+                recordedTake={recordedTake}
+                onChangePastedNotesText={setPastedNotesText}
+                onChangeRecordedTake={setRecordedTake}
+                onChangeTrack={setPianoRollTrack}
+                onStartLiveNote={(keyId, patchName, midi, vel) =>
+                  Engine.startLiveNote(keyId, snapshotRef.current, patchName, midi, vel)
+                }
+                onStopLiveNote={(keyId, sustainPedal) => Engine.stopLiveNote(keyId, sustainPedal)}
+                onReleaseSustain={() => Engine.releaseSustainedNotes()}
+                onAuditionNote={(target, midi, durSteps, vel) => {
+                  const patch =
+                    target === 'lead' || target === 'chords' || target === 'arp' || target === 'bass'
+                      ? spec.patches[target] || STYLES[spec.genre][target].patch[0]
+                      : target;
+                  Engine.previewNote(snapshotRef.current, patch, midi, durSteps, vel);
+                }}
+                onAuditionChord={(patchOverride, midis, durSteps, vel) => {
+                  const patch =
+                    patchOverride || spec.patches.chords || STYLES[spec.genre].chords.patch[0];
+                  Engine.previewChord(snapshotRef.current, patch, midis, durSteps, vel);
+                }}
+                onRecordNotes={handleRecordNotes}
+                onAppendProgressionDegree={handleAppendProgressionDegree}
+                onToast={showToast}
+              />
+            </div>
           )}
 
+          <div className={`${mobileTab === 'keys' ? 'hidden md:block' : 'block'}`}>
           {activeTab === 'arrangement' && (
             <ArrangementPanel
               song={song}
@@ -2226,73 +2318,76 @@ export default function App() {
               onToast={showToast}
             />
           )}
+          </div>
         </section>
 
-        {/* Studio & Mastering Console */}
-        <StudioRackPanel
-          spec={spec}
-          master={master}
-          texLevel={texLevel}
-          playbackRate={playbackRate}
-          eq={eq}
-          sleepMinutes={sleepMinutes}
-          toolStatus={toolStatus}
-          onUpdateSpec={handleUpdateSpec}
-          onChangeGenre={handleChangeGenre}
-          onChangeMaster={setMaster}
-          onChangeTexLevel={setTexLevel}
-          onChangePlaybackRate={setPlaybackRate}
-          onChangeEq={setEq}
-          onTapTempo={handleTapTempo}
-          onFadeStop={handleFadeStop}
-          onChangeSleep={handleSleepChange}
-        />
+        {/* Studio & Mastering Console + Library */}
+        <div className={`${mobileTab === 'mix' ? 'block' : 'hidden'} md:block space-y-4 sm:space-y-5`}>
+          <StudioRackPanel
+            spec={spec}
+            master={master}
+            texLevel={texLevel}
+            playbackRate={playbackRate}
+            eq={eq}
+            sleepMinutes={sleepMinutes}
+            toolStatus={toolStatus}
+            onUpdateSpec={handleUpdateSpec}
+            onChangeGenre={handleChangeGenre}
+            onChangeMaster={setMaster}
+            onChangeTexLevel={setTexLevel}
+            onChangePlaybackRate={setPlaybackRate}
+            onChangeEq={setEq}
+            onTapTempo={handleTapTempo}
+            onFadeStop={handleFadeStop}
+            onChangeSleep={handleSleepChange}
+          />
 
-        {/* Library & Export */}
-        <LibraryExportPanel
-          library={library}
-          shareCodeInput={shareCodeInput}
-          includeStems={includeStems}
-          exporting={exporting}
-          exportHint={exportHint}
-          onChangeShareCodeInput={setShareCodeInput}
-          onCopyShareCode={async () => {
-            const code = encodeShareCode(serializeCurrent());
-            setShareCodeInput(code);
-            try {
-              await navigator.clipboard.writeText(code);
-              showToast('Copied share code to clipboard');
-            } catch {
-              showToast('Share code placed in box—copy manually.');
-            }
-          }}
-          onLoadShareCode={() => {
-            try {
-              const decoded = decodeShareCode(shareCodeInput);
-              loadSerialized(decoded);
-              showToast(`Loaded "${decoded.spec.title}"`);
-            } catch (e: unknown) {
-              showToast(e instanceof Error ? e.message : 'Invalid share code');
-            }
-          }}
-          onOpenLibraryItem={(entry) => {
-            loadSerialized(entry.state);
-            showToast(`Opened "${entry.title}"`);
-          }}
-          onDeleteLibraryItem={handleDeleteLibrary}
-          onToggleIncludeStems={setIncludeStems}
-          onExportZip={handleExportZip}
-          onExportWav={handleExportWav}
-          onExportJson={() => {
-            downloadBytes(
-              `${slug(spec.title)}.tonewright.json`,
-              new TextEncoder().encode(JSON.stringify(serializeCurrent(), null, 2))
-            );
-            showToast('Downloaded project JSON');
-          }}
-        />
+          {/* Library & Export */}
+          <LibraryExportPanel
+            library={library}
+            shareCodeInput={shareCodeInput}
+            includeStems={includeStems}
+            exporting={exporting}
+            exportHint={exportHint}
+            onChangeShareCodeInput={setShareCodeInput}
+            onCopyShareCode={async () => {
+              const code = encodeShareCode(serializeCurrent());
+              setShareCodeInput(code);
+              const ok = await writeClipboardText(code);
+              if (ok) {
+                showToast('Copied share code to clipboard');
+              } else {
+                showToast('Share code placed in box—copy manually.');
+              }
+            }}
+            onLoadShareCode={(codeOverride) => {
+              try {
+                const decoded = decodeShareCode(codeOverride ?? shareCodeInput);
+                loadSerialized(decoded);
+                showToast(`Loaded "${decoded.spec.title}"`);
+              } catch (e: unknown) {
+                showToast(e instanceof Error ? e.message : 'Invalid share code');
+              }
+            }}
+            onOpenLibraryItem={(entry) => {
+              loadSerialized(entry.state);
+              showToast(`Opened "${entry.title}"`);
+            }}
+            onDeleteLibraryItem={handleDeleteLibrary}
+            onToggleIncludeStems={setIncludeStems}
+            onExportZip={handleExportZip}
+            onExportWav={handleExportWav}
+            onExportJson={() => {
+              downloadBytes(
+                `${slug(spec.title)}.tonewright.json`,
+                new TextEncoder().encode(JSON.stringify(serializeCurrent(), null, 2))
+              );
+              showToast('Downloaded project JSON');
+            }}
+          />
+        </div>
 
-        <p className="text-center text-xs text-[var(--tw-muted)] pb-4">
+        <p className="hidden md:block text-center text-xs text-[var(--tw-muted)] pb-4">
           Shortcuts: <span className="font-mono-tab">Space</span> play/pause ·{' '}
           <span className="font-mono-tab">K</span> studio keys ·{' '}
           <span className="font-mono-tab">M</span> metronome ·{' '}
@@ -2303,11 +2398,44 @@ export default function App() {
         </p>
       </main>
 
+      {/* Fixed Mobile Bottom Thumb Navigation (Zero Long-Scroll Phone UX) */}
+      <nav
+        aria-label="Mobile studio sections"
+        data-testid="mobile-bottom-nav"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-[var(--tw-line)] bg-[var(--tw-panel)]/95 backdrop-blur-md grid grid-cols-4"
+      >
+        {(
+          [
+            { id: 'compose', label: 'Compose', Icon: ComposeBatonIcon },
+            { id: 'play', label: 'Studio', Icon: Music2 },
+            { id: 'keys', label: 'Keys', Icon: Piano },
+            { id: 'mix', label: 'Mix & Save', Icon: SlidersHorizontal },
+          ] as const
+        ).map(({ id, label, Icon }) => {
+          const active = mobileTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              data-testid={`mobile-nav-${id}`}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => switchMobileTab(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                active ? 'text-[var(--tw-accent)]' : 'text-[var(--tw-muted)] hover:text-[var(--tw-fg)]'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       {toastMsg && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-4 right-4 max-w-[calc(100vw-2rem)] z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
+          className="pointer-events-none fixed bottom-16 md:bottom-4 right-4 max-w-[calc(100vw-2rem)] z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
         >
           {toastMsg}
         </div>

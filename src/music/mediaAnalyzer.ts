@@ -29,6 +29,18 @@ export interface VisualFrameStats {
   width: number;
   height: number;
   durationSec?: number;
+  // Optional structural, spatial & temporal descriptors so distinct scenes with similar tint diverge cleanly
+  topLuminance?: number;
+  bottomLuminance?: number;
+  centerEdgeDensity?: number;
+  peripheryEdgeDensity?: number;
+  verticalEdgeRatio?: number;
+  horizontalEdgeRatio?: number;
+  hueEntropy?: number;
+  temporalContrast?: number;
+  luminanceTrend?: number;
+  visualSignature?: number;
+  fileName?: string;
 }
 
 export interface VisualMusicDirection {
@@ -658,7 +670,26 @@ export function encodeMonoWavBase64(
  * (used both as visual context for Gemini and as instant offline/fallback scoring).
  */
 export function classifyVisualFeatures(stats: VisualFrameStats): VisualMusicDirection {
-  const { avgLuminance, contrast, warmRatio, coolRatio, greenRatio, saturation, edgeEnergy, motionScore } = stats;
+  const {
+    avgLuminance,
+    contrast,
+    warmRatio,
+    coolRatio,
+    greenRatio,
+    saturation,
+    edgeEnergy,
+    motionScore,
+    topLuminance,
+    bottomLuminance,
+    centerEdgeDensity,
+    peripheryEdgeDensity,
+    verticalEdgeRatio,
+    horizontalEdgeRatio,
+    hueEntropy,
+    temporalContrast,
+    luminanceTrend,
+    visualSignature,
+  } = stats;
 
   const isDark = avgLuminance < 0.34;
   const isBright = avgLuminance > 0.62;
@@ -667,6 +698,32 @@ export function classifyVisualFeatures(stats: VisualFrameStats): VisualMusicDire
   const isCool = coolRatio > warmRatio + 0.08;
   const isNatureGreen = greenRatio > 0.34;
   const isFast = motionScore > 0.22 || (edgeEnergy > 0.42 && contrast > 0.45);
+
+  const hasSpatialStats =
+    centerEdgeDensity !== undefined ||
+    verticalEdgeRatio !== undefined ||
+    hueEntropy !== undefined ||
+    topLuminance !== undefined;
+
+  const focusRatio =
+    centerEdgeDensity !== undefined && peripheryEdgeDensity !== undefined
+      ? centerEdgeDensity / Math.max(0.04, peripheryEdgeDensity)
+      : 1;
+  const isSubjectFocused = focusRatio > 1.32 && (centerEdgeDensity ?? 0) > 0.16;
+  const isArchitecturalVertical =
+    verticalEdgeRatio !== undefined &&
+    horizontalEdgeRatio !== undefined &&
+    verticalEdgeRatio > horizontalEdgeRatio * 1.25 &&
+    edgeEnergy > 0.24;
+  const isLayeredHorizon =
+    topLuminance !== undefined &&
+    bottomLuminance !== undefined &&
+    Math.abs(topLuminance - bottomLuminance) > 0.14 &&
+    horizontalEdgeRatio !== undefined &&
+    horizontalEdgeRatio >= (verticalEdgeRatio ?? 0) * 0.92;
+  const isIntricateDetail = edgeEnergy > 0.34 && (hueEntropy ?? 0.5) > 0.52;
+  const isDynamicCutVideo = (temporalContrast ?? 0) > 0.09 || motionScore > 0.28;
+  const sigOffset = visualSignature !== undefined ? Math.floor(Math.abs(visualSignature)) % 5 : 0;
 
   let genre: GenreId = 'cinematic';
   let bpm = 92;
@@ -685,82 +742,215 @@ export function classifyVisualFeatures(stats: VisualFrameStats): VisualMusicDire
   let sceneSummary = '';
 
   if (isDark && isVibrant && isFast) {
-    genre = 'synthwave';
-    bpm = Math.round(clamp(108 + motionScore * 42, 108, 134));
-    keyPc = 9; // A minor
-    scale = 'minor';
-    drums = true;
-    title = 'Neon Night Motion';
-    patches = { lead: 'sawlead', chords: 'supersaw', pad: 'warmpad', arp: 'saw', bass: 'reese' };
-    sceneSummary = 'High-contrast vivid night visuals with dynamic visual energy; scored with driving retro-electronic motion and warm analog bass.';
+    if (hasSpatialStats && isSubjectFocused && !isArchitecturalVertical && !isDynamicCutVideo) {
+      genre = 'neosoul';
+      bpm = 96 + sigOffset * 2;
+      keyPc = 5;
+      scale = 'minor';
+      drums = true;
+      title = 'Velvet Spotlight Stage';
+      patches = { lead: 'sax', chords: 'epiano', pad: 'strings', arp: 'vibraphone', bass: 'fretless' };
+      sceneSummary = 'Focused subject lit against a deep vibrant backdrop; scored with expressive saxophone lead, warm keys, and pocketed bass.';
+    } else if (hasSpatialStats && isIntricateDetail && isArchitecturalVertical) {
+      genre = 'cinematic';
+      bpm = Math.round(clamp(112 + motionScore * 38, 110, 144));
+      keyPc = 7;
+      scale = 'harmonic';
+      drums = true;
+      title = 'Metropolis Skyline Pulse';
+      patches = { lead: 'violin', chords: 'brass', pad: 'strings', arp: 'marimba', bass: 'cello' };
+      sceneSummary = 'Towering structured silhouette lit vibrantly at night; scored with orchestral momentum, crisp rhythmic percussion, and rising strings.';
+    } else {
+      genre = 'synthwave';
+      bpm = Math.round(clamp(108 + motionScore * 42, 108, 134));
+      keyPc = 9; // A minor
+      scale = 'minor';
+      drums = true;
+      title = 'Neon Night Motion';
+      patches = { lead: 'sawlead', chords: 'supersaw', pad: 'warmpad', arp: 'saw', bass: 'reese' };
+      sceneSummary = 'High-contrast vivid night visuals with dynamic visual energy; scored with driving retro-electronic motion and warm analog bass.';
+    }
   } else if (isDark && isCool) {
-    genre = 'ambient';
-    bpm = Math.round(clamp(68 + motionScore * 30, 66, 88));
-    keyPc = 2; // D minor
-    scale = 'dorian';
-    texture = 'rain';
-    drums = motionScore > 0.14;
-    title = 'Midnight Mist';
-    patches = { lead: 'bansuri', chords: 'epiano', pad: 'glasspad', arp: 'kalimba', bass: 'sinebass' };
-    sceneSummary = 'Deep cool nocturnal atmosphere; scored with spacious nocturnal pads, modal melody, and gentle mist ambience.';
+    if (hasSpatialStats && isArchitecturalVertical) {
+      genre = 'classical';
+      bpm = Math.round(clamp(76 + motionScore * 26, 72, 108));
+      keyPc = 0; // C minor
+      scale = 'harmonic';
+      texture = 'none';
+      drums = isDynamicCutVideo;
+      title = 'Nocturne Cathedral';
+      patches = { lead: 'cello', chords: 'harpsichord', pad: 'pipeorgan', arp: 'harp', bass: 'cello' };
+      sceneSummary = 'Tall geometric structure emerging from deep indigo twilight; scored with chamber cello, harpsichord counterpoint, and resonant organ depth.';
+    } else if (hasSpatialStats && isSubjectFocused && saturation > 0.25) {
+      genre = 'jazz';
+      bpm = Math.round(clamp(82 + sigOffset * 3, 78, 104));
+      keyPc = 3; // Eb / Dorian
+      scale = 'dorian';
+      texture = 'vinyl';
+      drums = true;
+      title = 'Blue Hour Portrait';
+      patches = { lead: 'clarinet', chords: 'piano', pad: 'strings', arp: 'vibraphone', bass: 'upright' };
+      sceneSummary = 'Intimate foreground subject framed in cool evening light; scored with lyrical clarinet, acoustic piano voicings, and brushed upright bass.';
+    } else if (hasSpatialStats && isLayeredHorizon && motionScore > 0.14) {
+      genre = 'cinematic';
+      bpm = Math.round(clamp(88 + motionScore * 32, 84, 118));
+      keyPc = 7; // G minor
+      scale = 'minor';
+      texture = 'ocean';
+      drums = true;
+      title = 'Deep Current Drift';
+      patches = { lead: 'frenchhorn', chords: 'strings', pad: 'cello', arp: 'piano', bass: 'cello' };
+      sceneSummary = 'Sweeping open dark horizon in steady motion; scored with expansive orchestral strings, noble horn lines, and ocean swell.';
+    } else {
+      genre = 'ambient';
+      bpm = Math.round(clamp(68 + motionScore * 30, 66, 88));
+      keyPc = 2; // D minor
+      scale = 'dorian';
+      texture = 'rain';
+      drums = motionScore > 0.14;
+      title = 'Midnight Mist';
+      patches = { lead: 'bansuri', chords: 'epiano', pad: 'glasspad', arp: 'kalimba', bass: 'sinebass' };
+      sceneSummary = 'Deep cool nocturnal atmosphere; scored with spacious nocturnal pads, modal melody, and gentle mist ambience.';
+    }
   } else if (isNatureGreen && !isFast) {
-    genre = 'ambient';
-    bpm = 78;
-    keyPc = 7; // G major / lydian
-    scale = 'lydian';
-    texture = 'wind';
-    drums = false;
-    title = 'Emerald Canopy';
-    patches = { lead: 'flute', chords: 'acousticguitar', pad: 'strings', arp: 'harp', bass: 'upright' };
-    sceneSummary = 'Lush natural foliage and calm daylight tone; scored with lyrical acoustic flute, strings, and gentle breeze texture.';
+    if (hasSpatialStats && (isSubjectFocused || isArchitecturalVertical)) {
+      genre = 'carnatic';
+      bpm = 84 + sigOffset * 2;
+      keyPc = 2;
+      scale = 'major';
+      texture = 'none';
+      drums = (hueEntropy ?? 0) > 0.62;
+      title = 'Banyan Courtyard';
+      patches = { lead: 'veena', chords: 'harmonium', pad: 'shrutibox', arp: 'tanpura', bass: 'surbahar' };
+      sceneSummary = 'Distinct focal architecture and intricate detail nestled inside lush greenery; scored with resonant plucked veena, tanpura drone, and acoustic warmth.';
+    } else {
+      genre = 'ambient';
+      bpm = 78;
+      keyPc = 7; // G major / lydian
+      scale = 'lydian';
+      texture = 'wind';
+      drums = false;
+      title = 'Emerald Canopy';
+      patches = { lead: 'flute', chords: 'acousticguitar', pad: 'strings', arp: 'harp', bass: 'upright' };
+      sceneSummary = 'Lush natural foliage and calm daylight tone; scored with lyrical acoustic flute, strings, and gentle breeze texture.';
+    }
   } else if (isCool && !isDark && saturation > 0.25) {
-    genre = 'bossa';
-    bpm = Math.round(clamp(96 + motionScore * 32, 90, 122));
-    keyPc = 5; // F major
-    scale = 'major';
-    texture = 'ocean';
-    drums = true;
-    title = 'Coastal Horizon';
-    patches = { lead: 'panflute', chords: 'nylon', pad: 'warmpad', arp: 'kalimba', bass: 'upright' };
-    sceneSummary = 'Open sky or coastal cool tones; scored with breezy nylon guitar chords, melodic wind, and soft shoreline wash.';
+    if (hasSpatialStats && isSubjectFocused && edgeEnergy > 0.28) {
+      genre = 'classical';
+      bpm = 88 + sigOffset * 3;
+      keyPc = 9;
+      scale = 'major';
+      texture = 'none';
+      drums = false;
+      title = 'Cerulean Study';
+      patches = { lead: 'violin', chords: 'piano', pad: 'cello', arp: 'harp', bass: 'cello' };
+      sceneSummary = 'Crisp central subject surrounded by clear sky or azure framing; scored with expressive solo violin and chamber piano.';
+    } else {
+      genre = 'bossa';
+      bpm = Math.round(clamp(96 + motionScore * 32, 90, 122));
+      keyPc = 5; // F major
+      scale = 'major';
+      texture = 'ocean';
+      drums = true;
+      title = 'Coastal Horizon';
+      patches = { lead: 'panflute', chords: 'nylon', pad: 'warmpad', arp: 'kalimba', bass: 'upright' };
+      sceneSummary = 'Open sky or coastal cool tones; scored with breezy nylon guitar chords, melodic wind, and soft shoreline wash.';
+    }
   } else if (isWarm && !isFast) {
-    genre = 'hindustani';
-    bpm = 82;
-    keyPc = 4; // E
-    scale = 'lydian';
-    texture = 'none';
-    drums = false;
-    title = 'Golden Dusk Raga';
-    patches = { lead: 'sitar', chords: 'santoor', pad: 'shrutibox', arp: 'tanpura', bass: 'surbahar' };
-    sceneSummary = 'Warm amber and golden light; scored with expressive acoustic plucked strings and meditative twilight resonance.';
+    if (hasSpatialStats && isArchitecturalVertical) {
+      genre = 'jazz';
+      bpm = 86 + sigOffset * 3;
+      keyPc = 5;
+      scale = 'mixolydian';
+      texture = 'none';
+      drums = true;
+      title = 'Terracotta Promenade';
+      patches = { lead: 'trumpet', chords: 'nylon', pad: 'accordion', arp: 'oud', bass: 'upright' };
+      sceneSummary = 'Sunlit vertical stone architecture bathed in warm amber hues; scored with muted trumpet, acoustic nylon strums, and walking upright bass.';
+    } else if (hasSpatialStats && isSubjectFocused && !isLayeredHorizon) {
+      genre = 'hindustani';
+      bpm = 74 + sigOffset * 2;
+      keyPc = 2;
+      scale = 'bhairav';
+      texture = 'none';
+      drums = (hueEntropy ?? 0) > 0.65;
+      title = 'Golden Sanctum Portrait';
+      patches = { lead: 'bansuri', chords: 'harmonium', pad: 'shrutibox', arp: 'tanpura', bass: 'surbahar' };
+      sceneSummary = 'Intimate golden focal subject illuminated in warm light; scored with soulful bamboo bansuri, harmonium breath, and tanpura stillness.';
+    } else {
+      genre = 'hindustani';
+      bpm = 82;
+      keyPc = 4; // E
+      scale = 'lydian';
+      texture = 'none';
+      drums = false;
+      title = 'Golden Dusk Raga';
+      patches = { lead: 'sitar', chords: 'santoor', pad: 'shrutibox', arp: 'tanpura', bass: 'surbahar' };
+      sceneSummary = 'Warm amber and golden light; scored with expressive acoustic plucked strings and meditative twilight resonance.';
+    }
   } else if (isFast || contrast > 0.48) {
-    genre = 'cinematic';
-    bpm = Math.round(clamp(104 + motionScore * 55, 102, 140));
-    keyPc = 2; // D minor
-    scale = 'minor';
-    drums = true;
-    title = 'Kinetic Horizon';
-    patches = { lead: 'violin', chords: 'brass', pad: 'strings', arp: 'piano', bass: 'cello' };
-    sceneSummary = 'Bold high-contrast composition with strong visual movement; scored with sweeping orchestral strings, percussion, and dramatic pulse.';
+    if (hasSpatialStats && isWarm && isIntricateDetail) {
+      genre = 'afrobeat';
+      bpm = Math.round(clamp(108 + motionScore * 24, 104, 136));
+      keyPc = 7;
+      scale = 'mixolydian';
+      drums = true;
+      title = 'Sunburst Festival Groove';
+      patches = { lead: 'kora', chords: 'marimba', pad: 'brass', arp: 'kalimba', bass: 'bassguitar' };
+      sceneSummary = 'Vibrant warm rhythmic scene packed with lively detail and movement; scored with cascading kora lines, brass stabs, and interlocking percussion.';
+    } else {
+      genre = 'cinematic';
+      bpm = Math.round(clamp(104 + motionScore * 55, 102, 140));
+      keyPc = (luminanceTrend ?? 0) > 0.04 ? 0 : 2;
+      scale = (luminanceTrend ?? 0) > 0.04 ? 'major' : 'minor';
+      drums = true;
+      title = 'Kinetic Horizon';
+      patches = { lead: 'violin', chords: 'brass', pad: 'strings', arp: 'piano', bass: 'cello' };
+      sceneSummary = 'Bold high-contrast composition with strong visual movement; scored with sweeping orchestral strings, percussion, and dramatic pulse.';
+    }
   } else if (isBright) {
-    genre = 'pop';
-    bpm = 104;
-    keyPc = 0; // C major
-    scale = 'major';
-    drums = true;
-    title = 'Sunlit Canvas';
-    patches = { lead: 'piano', chords: 'acousticguitar', pad: 'choir', arp: 'marimba', bass: 'bassguitar' };
-    sceneSummary = 'Bright daylight clarity and uplifting colors; scored with crisp piano, acoustic guitar, and radiant major harmony.';
+    if (hasSpatialStats && isLayeredHorizon && !isSubjectFocused) {
+      genre = 'ambient';
+      bpm = 76 + sigOffset * 2;
+      keyPc = 5;
+      scale = 'lydian';
+      texture = 'wind';
+      drums = false;
+      title = 'Highland Alpenglow';
+      patches = { lead: 'harp', chords: 'strings', pad: 'choir', arp: 'celesta', bass: 'cello' };
+      sceneSummary = 'Open bright sky and panoramic pale horizon; scored with airy harp arpeggios, luminous choir shimmer, and calm harmonic expanse.';
+    } else {
+      genre = 'pop';
+      bpm = 104 + sigOffset * 2;
+      keyPc = 0; // C major
+      scale = 'major';
+      drums = true;
+      title = 'Sunlit Canvas';
+      patches = { lead: 'piano', chords: 'acousticguitar', pad: 'choir', arp: 'marimba', bass: 'bassguitar' };
+      sceneSummary = 'Bright daylight clarity and uplifting colors; scored with crisp piano, acoustic guitar, and radiant major harmony.';
+    }
   } else {
-    genre = 'lofi';
-    bpm = 84;
-    keyPc = 5;
-    scale = 'dorian';
-    texture = 'vinyl';
-    drums = true;
-    title = 'Still Frame Story';
-    patches = { lead: 'epiano', chords: 'epiano', pad: 'warmpad', arp: 'harp', bass: 'upright' };
-    sceneSummary = 'Balanced intimate scene; scored with warm electric piano chords and reflective melodic storytelling.';
+    if (hasSpatialStats && isSubjectFocused) {
+      genre = 'classical';
+      bpm = 74 + sigOffset * 2;
+      keyPc = 9;
+      scale = 'minor';
+      texture = 'none';
+      drums = false;
+      title = 'Still Life Chamber';
+      patches = { lead: 'nylon', chords: 'cello', pad: 'strings', arp: 'harp', bass: 'cello' };
+      sceneSummary = 'Focused quiet composition in balanced natural tone; scored with intimate nylon guitar and expressive chamber strings.';
+    } else {
+      genre = 'lofi';
+      bpm = 84;
+      keyPc = 5;
+      scale = 'dorian';
+      texture = 'vinyl';
+      drums = true;
+      title = 'Still Frame Story';
+      patches = { lead: 'epiano', chords: 'epiano', pad: 'warmpad', arp: 'harp', bass: 'upright' };
+      sceneSummary = 'Balanced intimate scene; scored with warm electric piano chords and reflective melodic storytelling.';
+    }
   }
 
   const promptText = `${sceneSummary} Genre: ${genre}, ${bpm} BPM in ${NOTE_NAMES[keyPc]} ${scale}, featuring ${patches.lead}, ${patches.chords}, ${patches.pad}, and ${patches.bass}${drums ? '' : ', no drums'}.`;
@@ -806,38 +996,107 @@ function sampleCanvasPixelStats(
   let bSum = 0;
   let motionSum = 0;
 
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i] / 255;
-    const g = data[i + 1] / 255;
-    const b = data[i + 2] / 255;
-    rSum += data[i];
-    gSum += data[i + 1];
-    bSum += data[i + 2];
+  let topLumSum = 0;
+  let topCount = 0;
+  let botLumSum = 0;
+  let botCount = 0;
+  let centerEdgeSum = 0;
+  let centerCount = 0;
+  let periphEdgeSum = 0;
+  let periphCount = 0;
+  let horizEdgeSum = 0;
+  let vertEdgeSum = 0;
+  const hueBins = new Array(12).fill(0);
+  const gridSum = new Array(16).fill(0);
+  const gridCount = new Array(16).fill(0);
 
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-    lumSum += lum;
-    lumSqSum += lum * lum;
-    satSum += maxC > 0.01 ? (maxC - minC) / maxC : 0;
+  for (let y = 0; y < h; y++) {
+    const ny = y / Math.max(1, h - 1);
+    const gy = Math.min(3, Math.floor((y / Math.max(1, h)) * 4));
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const r = data[i] / 255;
+      const g = data[i + 1] / 255;
+      const b = data[i + 2] / 255;
+      rSum += data[i];
+      gSum += data[i + 1];
+      bSum += data[i + 2];
 
-    if (r > b + 0.08 && r >= g - 0.04) warmCount++;
-    if (b > r + 0.08) coolCount++;
-    if (g > r + 0.05 && g > b + 0.03) greenCount++;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      lumSum += lum;
+      lumSqSum += lum * lum;
+      const sat = maxC > 0.01 ? (maxC - minC) / maxC : 0;
+      satSum += sat;
 
-    if (i >= 4) {
-      const pr = data[i - 4] / 255;
-      const pg = data[i - 3] / 255;
-      const pb = data[i - 2] / 255;
-      edgeSum += (Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb)) / 3;
-    }
+      if (ny < 0.35) {
+        topLumSum += lum;
+        topCount++;
+      } else if (ny > 0.65) {
+        botLumSum += lum;
+        botCount++;
+      }
 
-    if (prevRgb) {
-      motionSum +=
-        (Math.abs(data[i] - prevRgb[i]) +
-          Math.abs(data[i + 1] - prevRgb[i + 1]) +
-          Math.abs(data[i + 2] - prevRgb[i + 2])) /
-        (3 * 255);
+      const gx = Math.min(3, Math.floor((x / Math.max(1, w)) * 4));
+      const gIdx = gy * 4 + gx;
+      gridSum[gIdx] += lum;
+      gridCount[gIdx]++;
+
+      if (r > b + 0.08 && r >= g - 0.04) warmCount++;
+      if (b > r + 0.08) coolCount++;
+      if (g > r + 0.05 && g > b + 0.03) greenCount++;
+
+      // Hue bin histogram for colorful/textured complexity differentiation
+      if (sat > 0.12 && maxC - minC > 0.04) {
+        let hue = 0;
+        const delta = maxC - minC;
+        if (maxC === r) hue = ((g - b) / delta) % 6;
+        else if (maxC === g) hue = (b - r) / delta + 2;
+        else hue = (r - g) / delta + 4;
+        if (hue < 0) hue += 6;
+        hueBins[Math.floor((hue / 6) * 12) % 12]++;
+      }
+
+      let localEdge = 0;
+      if (x > 0) {
+        const li = i - 4;
+        const dx =
+          (Math.abs(r - data[li] / 255) +
+            Math.abs(g - data[li + 1] / 255) +
+            Math.abs(b - data[li + 2] / 255)) /
+          3;
+        edgeSum += dx;
+        vertEdgeSum += dx;
+        localEdge += dx;
+      }
+      if (y > 0) {
+        const ui = i - w * 4;
+        const dy =
+          (Math.abs(r - data[ui] / 255) +
+            Math.abs(g - data[ui + 1] / 255) +
+            Math.abs(b - data[ui + 2] / 255)) /
+          3;
+        horizEdgeSum += dy;
+        localEdge += dy * 0.5;
+      }
+
+      const nx = x / Math.max(1, w - 1);
+      if (nx >= 0.25 && nx <= 0.75 && ny >= 0.25 && ny <= 0.75) {
+        centerEdgeSum += localEdge;
+        centerCount++;
+      } else {
+        periphEdgeSum += localEdge;
+        periphCount++;
+      }
+
+      if (prevRgb) {
+        motionSum +=
+          (Math.abs(data[i] - prevRgb[i]) +
+            Math.abs(data[i + 1] - prevRgb[i + 1]) +
+            Math.abs(data[i + 2] - prevRgb[i + 2])) /
+          (3 * 255);
+      }
     }
   }
 
@@ -849,6 +1108,24 @@ function sampleCanvasPixelStats(
   const avgG = Math.round(gSum / totalPixels);
   const avgB = Math.round(bSum / totalPixels);
   const dominantHex = `#${avgR.toString(16).padStart(2, '0')}${avgG.toString(16).padStart(2, '0')}${avgB.toString(16).padStart(2, '0')}`;
+
+  const totalHueCount = hueBins.reduce((s, v) => s + v, 0);
+  let hueEntropy = 0;
+  if (totalHueCount > 0) {
+    for (const c of hueBins) {
+      if (c > 0) {
+        const p = c / totalHueCount;
+        hueEntropy -= p * Math.log2(p);
+      }
+    }
+    hueEntropy = clamp(hueEntropy / Math.log2(12), 0, 1);
+  }
+
+  let visualSignature = 0;
+  for (let gi = 0; gi < 16; gi++) {
+    const q = Math.round((gridSum[gi] / Math.max(1, gridCount[gi])) * 7);
+    visualSignature = (visualSignature * 31 + q) % 997;
+  }
 
   return {
     stats: {
@@ -864,6 +1141,14 @@ function sampleCanvasPixelStats(
       aspectRatio: w / Math.max(1, h),
       width: w,
       height: h,
+      topLuminance: topLumSum / Math.max(1, topCount),
+      bottomLuminance: botLumSum / Math.max(1, botCount),
+      centerEdgeDensity: clamp((centerEdgeSum / Math.max(1, centerCount)) * 3.2, 0, 1),
+      peripheryEdgeDensity: clamp((periphEdgeSum / Math.max(1, periphCount)) * 3.2, 0, 1),
+      verticalEdgeRatio: clamp((vertEdgeSum / totalPixels) * 3.5, 0, 1),
+      horizontalEdgeRatio: clamp((horizEdgeSum / totalPixels) * 3.5, 0, 1),
+      hueEntropy,
+      visualSignature,
     },
     rgbSample: new Uint8ClampedArray(data),
     motionDelta: prevRgb ? clamp((motionSum / totalPixels) * 3.2, 0, 1) : 0,
@@ -922,6 +1207,7 @@ export async function prepareUploadedMedia(file: File): Promise<PreparedMediaPay
     const { stats } = sampleCanvasPixelStats(statCtx, statCanvas.width, statCanvas.height);
     stats.width = img.naturalWidth || w;
     stats.height = img.naturalHeight || h;
+    stats.fileName = file.name;
 
     const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     const imageBase64 = dataUrl.split(',')[1] || '';
@@ -998,7 +1284,7 @@ export async function prepareUploadedMedia(file: File): Promise<PreparedMediaPay
   const durationSec = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 8;
   const vw = video.videoWidth || 640;
   const vh = video.videoHeight || 360;
-  const maxFrameW = 480;
+  const maxFrameW = 400;
   const scale = Math.min(1, maxFrameW / Math.max(1, vw));
   const fw = Math.max(64, Math.round(vw * scale));
   const fh = Math.max(48, Math.round(vh * scale));
@@ -1039,7 +1325,7 @@ export async function prepareUploadedMedia(file: File): Promise<PreparedMediaPay
     });
 
     fCtx.drawImage(video, 0, 0, fw, fh);
-    const previewDataUrl = frameCanvas.toDataURL('image/jpeg', 0.8);
+    const previewDataUrl = frameCanvas.toDataURL('image/jpeg', 0.72);
     const base64 = previewDataUrl.split(',')[1] || '';
     videoFrames.push({ timeSec: Number(t.toFixed(2)), base64, mimeType: 'image/jpeg', previewDataUrl });
 
@@ -1058,20 +1344,45 @@ export async function prepareUploadedMedia(file: File): Promise<PreparedMediaPay
     allStats.push(stats);
   }
 
+  const avgField = (fn: (s: VisualFrameStats) => number) =>
+    allStats.reduce((sum, a) => sum + fn(a), 0) / Math.max(1, allStats.length);
+  let lumVarianceSum = 0;
+  const meanLum = avgField((s) => s.avgLuminance);
+  for (const s of allStats) {
+    const d = s.avgLuminance - meanLum;
+    lumVarianceSum += d * d;
+  }
+  const temporalContrast = clamp(Math.sqrt(lumVarianceSum / Math.max(1, allStats.length)) * 2.5, 0, 1);
+  const luminanceTrend =
+    allStats.length >= 2
+      ? clamp(allStats[allStats.length - 1].avgLuminance - allStats[0].avgLuminance, -1, 1)
+      : 0;
+
   const avgVisualStats: VisualFrameStats = {
-    avgLuminance: allStats.reduce((s, a) => s + a.avgLuminance, 0) / Math.max(1, allStats.length),
-    contrast: allStats.reduce((s, a) => s + a.contrast, 0) / Math.max(1, allStats.length),
-    warmRatio: allStats.reduce((s, a) => s + a.warmRatio, 0) / Math.max(1, allStats.length),
-    coolRatio: allStats.reduce((s, a) => s + a.coolRatio, 0) / Math.max(1, allStats.length),
-    greenRatio: allStats.reduce((s, a) => s + a.greenRatio, 0) / Math.max(1, allStats.length),
-    saturation: allStats.reduce((s, a) => s + a.saturation, 0) / Math.max(1, allStats.length),
-    edgeEnergy: allStats.reduce((s, a) => s + a.edgeEnergy, 0) / Math.max(1, allStats.length),
+    avgLuminance: meanLum,
+    contrast: avgField((a) => a.contrast),
+    warmRatio: avgField((a) => a.warmRatio),
+    coolRatio: avgField((a) => a.coolRatio),
+    greenRatio: avgField((a) => a.greenRatio),
+    saturation: avgField((a) => a.saturation),
+    edgeEnergy: avgField((a) => a.edgeEnergy),
     motionScore: motionCount > 0 ? clamp(motionAccum / motionCount, 0, 1) : 0.15,
     dominantHex: allStats[Math.floor(allStats.length / 2)]?.dominantHex || '#2a303c',
     aspectRatio: vw / Math.max(1, vh),
     width: vw,
     height: vh,
     durationSec,
+    topLuminance: avgField((a) => a.topLuminance ?? meanLum),
+    bottomLuminance: avgField((a) => a.bottomLuminance ?? meanLum),
+    centerEdgeDensity: avgField((a) => a.centerEdgeDensity ?? a.edgeEnergy),
+    peripheryEdgeDensity: avgField((a) => a.peripheryEdgeDensity ?? a.edgeEnergy),
+    verticalEdgeRatio: avgField((a) => a.verticalEdgeRatio ?? a.edgeEnergy),
+    horizontalEdgeRatio: avgField((a) => a.horizontalEdgeRatio ?? a.edgeEnergy),
+    hueEntropy: avgField((a) => a.hueEntropy ?? 0.4),
+    temporalContrast,
+    luminanceTrend,
+    visualSignature: allStats.reduce((acc, s) => (acc * 17 + (s.visualSignature ?? 0)) % 997, 7),
+    fileName: file.name,
   };
 
   const aspectLabel: ExtractedVideoMetadata['aspectLabel'] =

@@ -37,10 +37,23 @@ const SECTION_PLANS: Record<number, [SectionType, number][]> = {
     ['verse', 2],
     ['chorus', 4],
   ],
+  12: [
+    ['intro', 2],
+    ['verse', 4],
+    ['chorus', 4],
+    ['outro', 2],
+  ],
   16: [
     ['intro', 4],
     ['verse', 4],
     ['chorus', 4],
+    ['outro', 4],
+  ],
+  24: [
+    ['intro', 4],
+    ['verse', 6],
+    ['chorus', 8],
+    ['break', 2],
     ['outro', 4],
   ],
   32: [
@@ -104,8 +117,27 @@ const DRUM_INCLUDE: Record<
 };
 
 const VEL_CHAR: Record<string, number> = { X: 1, x: 0.82, o: 0.56, g: 0.32 };
-const patVel = (str: string): number[] => Array.from({ length: 16 }, (_, i) => VEL_CHAR[str[i]] || 0);
-const zeros16 = (): number[] => Array(16).fill(0);
+const patVel = (str: string, stepsPerBar = 16): number[] =>
+  Array.from({ length: stepsPerBar }, (_, i) => VEL_CHAR[str[i]] || 0);
+const zerosBar = (stepsPerBar = 16): number[] => Array(stepsPerBar).fill(0);
+
+const WALTZ_PAT: Record<DrumLaneId, string> = {
+  kick: 'X...........',
+  snare: '....o...o...',
+  clap: '............',
+  hat: 'x.o.x.o.x.o.',
+  ohat: '............',
+  perc: '....x...x...',
+};
+
+const SIX_EIGHT_PAT: Record<DrumLaneId, string> = {
+  kick: 'X.....o.....',
+  snare: '......X.....',
+  clap: '......o.....',
+  hat: 'x.o.o.x.o.o.',
+  ohat: '....o.....o.',
+  perc: '..x..o..x..o',
+};
 
 function secLabel(type: SectionType, seen: Record<string, number>, st: StyleDef): string {
   const n = (seen[type] = (seen[type] || 0) + 1);
@@ -131,9 +163,24 @@ function makeProgression(spec: CompositionSpec, st: StyleDef, rh: Rng, ext: numb
   return degs.map((d, i) => buildChord(spec.keyPc, spec.scale, d, ext, domLast && i === degs.length - 1));
 }
 
-function makeFill(style: StyleDef, rd: Rng, big: boolean) {
+function makeFill(style: StyleDef, rd: Rng, big: boolean, stepsPerBar = 16) {
   const kind = style.drums.fill;
   if (kind === 'none') return null;
+  if (stepsPerBar === 12) {
+    const ev = big
+      ? [
+          { lane: 'snare' as DrumLaneId, t: 8, v: 0.55 },
+          { lane: 'perc' as DrumLaneId, t: 9, v: 0.65 },
+          { lane: 'snare' as DrumLaneId, t: 10, v: 0.78 },
+          { lane: 'perc' as DrumLaneId, t: 11, v: 0.88 },
+        ]
+      : [
+          { lane: 'snare' as DrumLaneId, t: 9, v: 0.5 },
+          { lane: 'snare' as DrumLaneId, t: 10, v: 0.68 },
+          { lane: 'perc' as DrumLaneId, t: 11, v: 0.82 },
+        ];
+    return { from: big ? 8 : 9, mute: ['hat', 'ohat'] as DrumLaneId[], events: ev };
+  }
   if (kind === 'tabla') {
     const seq: [DrumLaneId, number][] = [
       ['snare', 0.95],
@@ -198,14 +245,15 @@ function hitAt(
   bar: number,
   style: StyleDef,
   rng: Rng,
-  complexity: number
+  complexity: number,
+  stepsPerBar = 16
 ): { v: number; d: number } | null {
   const ch = pat[s];
   if (!ch || ch === '.') return null;
   if (ch === 'o' && bar % 2 === 0 && rng() > 0.35 + complexity * 0.45) return null;
   if (ch === 'g' && rng() > 0.4 + complexity * 0.4) return null;
   let d = 1;
-  for (let k = s + 1; k < 16 && pat[k] === '.'; k++) d++;
+  for (let k = s + 1; k < stepsPerBar && pat[k] === '.'; k++) d++;
   if (style.indian && d > 1) d = Math.max(d, 2);
   return { v: ch === 'X' ? 1 : ch === 'x' ? 0.8 : ch === 'o' ? 0.62 : 0.45, d };
 }
@@ -238,11 +286,12 @@ function pickBassNote(
 }
 
 function finalizeSong(song: GeneratedSong): void {
+  const spb = song.stepsPerBar || 16;
   const secFade = (step: number) => {
-    const bar = Math.floor(step / 16);
+    const bar = Math.floor(step / spb);
     const out = song.sections[song.sections.length - 1];
     if (out && out.type === 'outro' && bar >= out.start) {
-      const f = (step - out.start * 16) / (out.bars * 16);
+      const f = (step - out.start * spb) / Math.max(1, out.bars * spb);
       return 1 - 0.55 * f;
     }
     return 1;
@@ -255,15 +304,16 @@ function finalizeSong(song: GeneratedSong): void {
 
 export function buildDrumEvents(song: GeneratedSong): void {
   const out: SongEvent[] = [];
+  const spb = song.stepsPerBar || 16;
   for (const sec of song.sections) {
     if (!sec.layers.drums) continue;
     for (let bi = 0; bi < sec.bars; bi++) {
-      const base = (sec.start + bi) * 16;
+      const base = (sec.start + bi) * spb;
       const pat = bi % 2 === 1 ? sec.drums.alt : sec.drums.base;
       const fill = sec.drums.fills[bi];
       for (const lane of DRUM_LANES) {
         const arr = pat[lane];
-        for (let s = 0; s < 16; s++) {
+        for (let s = 0; s < spb; s++) {
           const v = arr[s];
           if (!v) continue;
           if (fill && s >= fill.from && fill.mute.includes(lane)) continue;
@@ -280,6 +330,7 @@ export function buildDrumEvents(song: GeneratedSong): void {
       }
       if (fill) {
         for (const e of fill.events) {
+          if (e.t >= spb) continue;
           out.push({
             t: base + e.t,
             d: 0.5,
@@ -321,6 +372,18 @@ export function applyDrumEdits(song: GeneratedSong, edits: DrumEditsMap): void {
   }
 }
 
+const CULTURAL_ACOUSTIC_KITS = new Set([
+  'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'nagara', 'duff',
+  'ghatam', 'kanjira', 'manjira', 'khartal', 'djembe', 'darbuka', 'gamelan', 'taiko', 'timpani',
+]);
+
+const CULTURAL_ACOUSTIC_LEADS = new Set([
+  'sitar', 'surbahar', 'sarod', 'veena', 'rudraveena', 'santoor', 'bansuri', 'shehnai',
+  'nadaswaram', 'pungi', 'shankh', 'sarangi', 'dilruba', 'ravanahatha', 'harmonium',
+  'oud', 'kora', 'guzheng', 'pipa', 'erhu', 'saz', 'cimbalom', 'qanun', 'duduk', 'sheng',
+  'panflute', 'didgeridoo', 'handpan', 'singingbowl', 'kalimba', 'marimba', 'bagpipes', 'nylon',
+]);
+
 export function generateSong(
   rawSpec: CompositionSpec,
   seed: string,
@@ -330,6 +393,7 @@ export function generateSong(
 ): GeneratedSong {
   const spec = fillPatches(normalizeSpec(rawSpec), seed);
   const style = STYLES[spec.genre];
+  const stepsPerBar = spec.timeSignature === '3/4' || spec.timeSignature === '6/8' ? 12 : 16;
   const ext = spec.chordQuality === 'ninth' ? 2 : spec.chordQuality === 'seventh' ? 1 : 0;
 
   const rh = makeRng(seed, 'harmony', variants.harmony || 0);
@@ -345,6 +409,8 @@ export function generateSong(
   let cursorBar = 0;
 
   const exp = spec.explicitLayers || {};
+  const isSoloOrPureLead =
+    exp.chords === false || exp.drums === false || style.indian || spec.genre === 'classical' || Boolean(style.noDrums);
 
   plan.forEach(([type, bars], idx) => {
     const baseLayers = (style.layers && style.layers[type]) || LAYER_BASE[type];
@@ -359,7 +425,10 @@ export function generateSong(
       if (exp[k] === false) return false;
       // Never let style.mul === 0 mute an instrument explicitly requested in the prompt!
       if (exp[k] === true) {
-        return type === 'intro' && k === 'lead' ? Boolean(secOv?.lead) : baseLayers[k] > 0.05 || type === 'chorus' || type === 'verse';
+        if (k === 'lead' && (type === 'intro' || type === 'outro')) {
+          return Boolean(secOv?.lead ?? isSoloOrPureLead);
+        }
+        return baseLayers[k] > 0.05 || type === 'chorus' || type === 'verse';
       }
       return baseLayers[k] > 0.1 && (style.mul[k] ?? 1) > 0;
     };
@@ -419,7 +488,7 @@ export function generateSong(
     cursorBar += bars;
   });
 
-  const T = cursorBar * 16;
+  const T = cursorBar * stepsPerBar;
   const tracks: Record<TrackId, SongEvent[]> = {
     drums: [],
     bass: [],
@@ -434,11 +503,12 @@ export function generateSong(
     spec,
     seed,
     bars: cursorBar,
+    stepsPerBar,
     T,
     sections,
     tracks,
     chordAt: (step: number) => {
-      const bar = Math.floor(clamp(step, 0, Math.max(0, T - 1)) / 16);
+      const bar = Math.floor(clamp(step, 0, Math.max(0, T - 1)) / stepsPerBar);
       const sec =
         sections.find((s) => bar >= s.start && bar < s.start + s.bars) || sections[sections.length - 1];
       const relBar = Math.max(0, bar - sec.start);
@@ -448,7 +518,7 @@ export function generateSong(
     fadeAt: () => 1,
   };
 
-  // Generate Drums (respecting customDrumPattern or authentic Damru kit patterns even when style uses drum sets)
+  // Generate Drums (respecting time signature 3/4 & 6/8, customDrumPattern, or Damru kit patterns)
   const rd = makeRng(seed, 'drums', variants.drums || 0);
   const useDamruPattern = spec.kit === 'damru' && !spec.customDrumPattern;
   const damruPat = {
@@ -459,19 +529,47 @@ export function generateSong(
     ohat: '......o.......o.',
     perc: '...x.x...x.x.x.x',
   };
-  if (style.drums.sets && !spec.customDrumPattern && !useDamruPattern) {
+  if (stepsPerBar === 12 && !spec.customDrumPattern && !useDamruPattern) {
+    const meterMap = spec.timeSignature === '6/8' ? SIX_EIGHT_PAT : WALTZ_PAT;
+    const forceFullDrums = exp.drums === true;
+    sections.forEach((sec, si) => {
+      const inc = DRUM_INCLUDE[sec.type];
+      const base: Record<DrumLaneId, number[]> = {
+        kick: spec.drums && (forceFullDrums || inc.kick >= 0.5) ? patVel(meterMap.kick, 12) : zerosBar(12),
+        snare: spec.drums && (forceFullDrums || inc.snare >= 0.5) ? patVel(meterMap.snare, 12) : zerosBar(12),
+        clap: spec.drums && (forceFullDrums || inc.clap >= 0.5) ? patVel(meterMap.clap, 12) : zerosBar(12),
+        hat: spec.drums ? patVel(meterMap.hat, 12) : zerosBar(12),
+        ohat: spec.drums && (forceFullDrums || inc.ohat >= 0.5) ? patVel(meterMap.ohat, 12) : zerosBar(12),
+        perc: spec.drums && (forceFullDrums || inc.perc >= 0.5) ? patVel(meterMap.perc, 12) : zerosBar(12),
+      };
+      const alt: Record<DrumLaneId, number[]> = {
+        kick: base.kick.slice(),
+        snare: base.snare.slice(),
+        clap: base.clap.slice(),
+        hat: base.hat.slice(),
+        ohat: base.ohat.slice(),
+        perc: base.perc.slice(),
+      };
+      const fills: SectionPlan['drums']['fills'] = {};
+      if (si < sections.length - 1 && sec.type !== 'break' && sec.bars > 0) {
+        const f = makeFill(style, rd, sec.bars >= 4, 12);
+        if (f) fills[sec.bars - 1] = f;
+      }
+      sec.drums = { base, alt, fills, twoBar: false };
+    });
+  } else if (style.drums.sets && !spec.customDrumPattern && !useDamruPattern) {
     const set = rd.pick(style.drums.sets);
     sections.forEach((sec, si) => {
       const base = {} as Record<DrumLaneId, number[]>;
       const alt = {} as Record<DrumLaneId, number[]>;
       for (const l of DRUM_LANES) {
-        base[l] = spec.drums ? patVel(set.base[l] || '................') : zeros16();
-        alt[l] = spec.drums ? (set.alt ? patVel(set.alt[l] || '................') : base[l].slice()) : zeros16();
+        base[l] = spec.drums ? patVel(set.base[l] || '................', stepsPerBar) : zerosBar(stepsPerBar);
+        alt[l] = spec.drums ? (set.alt ? patVel(set.alt[l] || '................', stepsPerBar) : base[l].slice()) : zerosBar(stepsPerBar);
       }
       const fills: SectionPlan['drums']['fills'] = {};
       for (let bi = 0; bi < sec.bars; bi++) {
         if (bi === sec.bars - 1 && si < sections.length - 1 && sec.type !== 'intro') {
-          const f = makeFill(style, rd, sec.bars >= 4);
+          const f = makeFill(style, rd, sec.bars >= 4, stepsPerBar);
           if (f) fills[bi] = f;
         }
       }
@@ -480,7 +578,7 @@ export function generateSong(
   } else {
     const D = style.drums;
     const pickStr = (list: string[], custom?: string) =>
-      custom && custom.length === 16 ? custom : list.length ? rd.pick(list) : '................';
+      custom && custom.length >= stepsPerBar ? custom : list.length ? rd.pick(list) : '................';
     const srcCustom = spec.customDrumPattern || (useDamruPattern ? damruPat : undefined);
     const ch = {
       kick: pickStr(D.kick, srcCustom?.kick),
@@ -496,12 +594,12 @@ export function generateSong(
       const forceFullDrums = exp.drums === true || spec.kit === 'damru' || Boolean(spec.customDrumPattern);
       const hatMode = inc.hat === 'auto' ? (sec.inten > 0.62 ? 'dense' : 'lite') : inc.hat;
       const base: Record<DrumLaneId, number[]> = {
-        kick: spec.drums && (forceFullDrums || inc.kick >= 0.5) ? patVel(ch.kick) : zeros16(),
-        snare: spec.drums && (forceFullDrums || inc.snare >= 0.5) ? patVel(ch.snare) : zeros16(),
-        clap: spec.drums && (forceFullDrums || inc.clap >= 0.5) ? patVel(ch.clap) : zeros16(),
-        hat: spec.drums ? patVel(hatMode === 'dense' || forceFullDrums ? ch.hatD : ch.hatL) : zeros16(),
-        ohat: spec.drums && (forceFullDrums || inc.ohat >= 0.5) ? patVel(ch.ohat) : zeros16(),
-        perc: spec.drums && (forceFullDrums || inc.perc >= 0.5) ? patVel(ch.perc) : zeros16(),
+        kick: spec.drums && (forceFullDrums || inc.kick >= 0.5) ? patVel(ch.kick, stepsPerBar) : zerosBar(stepsPerBar),
+        snare: spec.drums && (forceFullDrums || inc.snare >= 0.5) ? patVel(ch.snare, stepsPerBar) : zerosBar(stepsPerBar),
+        clap: spec.drums && (forceFullDrums || inc.clap >= 0.5) ? patVel(ch.clap, stepsPerBar) : zerosBar(stepsPerBar),
+        hat: spec.drums ? patVel(hatMode === 'dense' || forceFullDrums ? ch.hatD : ch.hatL, stepsPerBar) : zerosBar(stepsPerBar),
+        ohat: spec.drums && (forceFullDrums || inc.ohat >= 0.5) ? patVel(ch.ohat, stepsPerBar) : zerosBar(stepsPerBar),
+        perc: spec.drums && (forceFullDrums || inc.perc >= 0.5) ? patVel(ch.perc, stepsPerBar) : zerosBar(stepsPerBar),
       };
       const alt: Record<DrumLaneId, number[]> = {
         kick: base.kick.slice(),
@@ -512,14 +610,14 @@ export function generateSong(
         perc: base.perc.slice(),
       };
       if (spec.drums && !forceFullDrums && rd.chance(0.55) && base.kick.some(Boolean)) {
-        const cands = [7, 10, 14].filter((s) => !alt.kick[s]);
+        const cands = [7, 10, 14].filter((s) => s < stepsPerBar && !alt.kick[s]);
         if (cands.length) alt.kick[rd.pick(cands)] = 0.55;
       }
       const fills: SectionPlan['drums']['fills'] = {};
       for (let bi = 0; bi < sec.bars; bi++) {
         const isLast = bi === sec.bars - 1 && si < sections.length - 1;
         if (isLast && sec.type !== 'break') {
-          const f = makeFill(style, rd, sec.bars >= 4);
+          const f = makeFill(style, rd, sec.bars >= 4, stepsPerBar);
           if (f) fills[bi] = f;
         }
       }
@@ -531,7 +629,7 @@ export function generateSong(
 
   // Bass (with groove approach pickups on chord transitions)
   const rb = makeRng(seed, 'bass', variants.bass || 0);
-  const bassPat = spec.bassPattern16 || rb.pick(style.bass.rhythms);
+  const bassPat = spec.bassPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rb.pick(style.bass.rhythms));
   const grooveGenres = new Set(['neosoul', 'lofi', 'jazz', 'bossa', 'afrobeat', 'pop', 'boombap']);
   const bassSlidePatch =
     Boolean(style.bass.slide) || spec.patches.bass === 'sub808' || spec.patches.bass === 'fretless';
@@ -546,17 +644,17 @@ export function generateSong(
           : sec.chords[(Math.floor(bi / sec.chordStepBars) + 1) % sec.chords.length];
       let lastBarNote: number | null = null;
       let hasPickupStep = false;
-      for (let s = 0; s < 16; s++) {
-        const h = hitAt(bassPat, s, bi, style, rb, spec.complexity);
+      for (let s = 0; s < stepsPerBar; s++) {
+        const h = hitAt(bassPat, s, bi, style, rb, spec.complexity, stepsPerBar);
         if (!h) continue;
-        if (s >= 14) hasPickupStep = true;
+        if (s >= stepsPerBar - 2) hasPickupStep = true;
         const note = pickBassNote(style, ch, nextCh, Math.floor(s / 4), bi, rb);
         const from =
           bassSlidePatch && lastBarNote !== null && lastBarNote !== note && Math.abs(note - lastBarNote) <= 5
             ? lastBarNote
             : undefined;
         tracks.bass.push({
-          t: (sec.start + bi) * 16 + s,
+          t: (sec.start + bi) * stepsPerBar + s,
           d: Math.max(0.5, h.d * style.bass.gate),
           n: note,
           v: clamp(h.v * (0.7 + 0.24 * sec.inten), 0.15, 0.88),
@@ -581,7 +679,7 @@ export function generateSong(
         const approachOffset = rb.chance(0.6) ? -2 : -1;
         const pickupNote = clamp(nextRoot + approachOffset, lo, hi);
         tracks.bass.push({
-          t: (sec.start + bi) * 16 + 15,
+          t: (sec.start + bi) * stepsPerBar + (stepsPerBar - 1),
           d: 0.95,
           n: pickupNote,
           v: clamp(0.44 * (0.75 + 0.25 * sec.inten), 0.18, 0.56),
@@ -594,20 +692,20 @@ export function generateSong(
 
   // Chords & Pad (polyphony-scaled velocity so 9th chords blend with silky clarity)
   const rc = makeRng(seed, 'chords', variants.chords || 0);
-  const chordPat = spec.chordPattern16 || rc.pick(style.chords.rhythms);
+  const chordPat = spec.chordPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rc.pick(style.chords.rhythms));
   let prevVoicing: { avg: number } | null = null;
   for (const sec of sections) {
     for (let bi = 0; bi < sec.bars; bi++) {
       const ch = sec.chords[Math.floor(bi / sec.chordStepBars) % sec.chords.length];
       const voiced = voiceChord(ch.ints, ch.rootPc, style.chords.center, prevVoicing);
       prevVoicing = voiced;
-      const barStart = (sec.start + bi) * 16;
+      const barStart = (sec.start + bi) * stepsPerBar;
       const voiceGainScale = 1 / Math.sqrt(Math.max(1, voiced.notes.length / 3));
 
       if (sec.layers.chords) {
         if (style.chords.mode === 'broken') {
           const cell = style.chords.cells ? rc.pick(style.chords.cells) : [0, 2, 1, 2];
-          for (let s = 0; s < 16; s += 2) {
+          for (let s = 0; s < stepsPerBar; s += 2) {
             const idx = cell[(s / 2) % cell.length] % voiced.notes.length;
             tracks.chords.push({
               t: barStart + s,
@@ -618,8 +716,8 @@ export function generateSong(
             });
           }
         } else {
-          for (let s = 0; s < 16; s++) {
-            const h = hitAt(chordPat, s, bi, style, rc, spec.complexity);
+          for (let s = 0; s < stepsPerBar; s++) {
+            const h = hitAt(chordPat, s, bi, style, rc, spec.complexity, stepsPerBar);
             if (!h) continue;
             const spread = voiced.notes.length > 1 ? 0.24 : 0;
             voiced.notes.forEach((n, ni) => {
@@ -639,7 +737,7 @@ export function generateSong(
 
       if (sec.layers.pad && bi % sec.chordStepBars === 0) {
         const padNotes = voiced.notes.slice(0, 3).map((n) => (n < 54 ? n + 12 : n));
-        const dur = sec.chordStepBars * 16;
+        const dur = sec.chordStepBars * stepsPerBar;
         padNotes.forEach((n, ni) => {
           tracks.pad.push({
             t: barStart,
@@ -662,11 +760,12 @@ export function generateSong(
     if (arpPatch === 'tanpura') {
       const sa = nearestMidi(spec.keyPc, 48);
       const pa = sa + 7;
+      const tanpuraStride = stepsPerBar === 12 ? 3 : 4;
       for (let bi = 0; bi < sec.bars; bi++) {
-        const barStart = (sec.start + bi) * 16;
+        const barStart = (sec.start + bi) * stepsPerBar;
         [pa, sa + 12, sa + 12, sa].forEach((n, i) => {
           tracks.arp.push({
-            t: barStart + i * 4,
+            t: barStart + i * tanpuraStride,
             d: 6,
             n,
             v: style.arp.vel,
@@ -697,7 +796,7 @@ export function generateSong(
       if (!pool.length) continue;
 
       let stepIdx = 0;
-      for (let s = 0; s < 16; s += rate) {
+      for (let s = 0; s < stepsPerBar; s += rate) {
         if (mask[s] === '.' || (!spec.arpPattern16 && mask[s] !== 'x')) continue;
         if (ra() > style.arp.prob * (0.65 + 0.35 * spec.complexity)) continue;
         let idx = stepIdx % pool.length;
@@ -709,12 +808,12 @@ export function generateSong(
           idx = (stepIdx * 2) % pool.length;
         }
         tracks.arp.push({
-          t: (sec.start + bi) * 16 + s,
+          t: (sec.start + bi) * stepsPerBar + s,
           d: Math.max(0.5, rate * style.arp.gate),
           n: pool[idx],
           v: clamp(style.arp.vel * (0.62 + 0.32 * sec.inten), 0.14, 0.72),
           track: 'arp',
-          pan: Math.sin((s / 16) * Math.PI * 2) * 0.42,
+          pan: Math.sin((s / stepsPerBar) * Math.PI * 2) * 0.42,
         });
         stepIdx++;
       }
@@ -733,13 +832,15 @@ export function generateSong(
     let prevN: number | null = null;
     for (let bi = 0; bi < sec.bars; bi += 2) {
       const ch = sec.chords[Math.floor(bi / sec.chordStepBars) % sec.chords.length];
-      const barStart = (sec.start + bi) * 16;
+      const barStart = (sec.start + bi) * stepsPerBar;
+      const secEnd = (sec.start + sec.bars) * stepsPerBar;
       const rootIdx = nearestIdx(pool, nearestMidi(ch.rootPc, L.center));
       const isSecondPass = (bi / 2) % 2 === 1;
 
       for (let ni = 0; ni < phrase.length; ni++) {
         const item = phrase[ni];
-        if (barStart + item.step >= (sec.start + sec.bars) * 16) continue;
+        const mappedStep = stepsPerBar === 12 ? Math.round((item.step * 12) / 16) : item.step;
+        if (barStart + mappedStep >= secEnd) continue;
         let degOff = item.degreeOffset;
         if (isSecondPass && ni === phrase.length - 1 && rl.chance(0.55)) {
           degOff = Math.round(degOff * 0.5);
@@ -749,8 +850,8 @@ export function generateSong(
         const from =
           allowLeadGlide && prevN !== null && Math.abs(midi - prevN) <= 7 && Math.abs(midi - prevN) > 0 ? prevN : undefined;
         tracks.lead.push({
-          t: barStart + item.step,
-          d: clamp(item.durSteps * L.legato, 0.5, 16),
+          t: barStart + mappedStep,
+          d: clamp(item.durSteps * L.legato, 0.5, stepsPerBar),
           n: midi,
           v: clamp(item.vel * L.vel * (0.72 + 0.28 * sec.inten), 0.2, 0.88),
           track: 'lead',
@@ -763,8 +864,8 @@ export function generateSong(
 
   if (spec.exactMelody && spec.exactMelody.length > 0) {
     const maxStep = Math.max(...spec.exactMelody.map((n) => n.step + n.durSteps));
-    const spanBars = Math.max(4, Math.ceil(maxStep / 16 / 4) * 4);
-    const spanSteps = spanBars * 16;
+    const spanBars = Math.max(4, Math.ceil(maxStep / stepsPerBar / 4) * 4);
+    const spanSteps = spanBars * stepsPerBar;
     for (let offset = 0; offset < T; offset += spanSteps) {
       for (const note of spec.exactMelody) {
         const absStep = offset + note.step;
@@ -798,15 +899,15 @@ export function generateSong(
       const items: MotifItem[] = [];
       let degOff = registerLift;
       for (let barOffset = 0; barOffset < 2; barOffset++) {
-        for (let s = 0; s < 16; s++) {
-          const h = hitAt(pat, s, barOffset, style, rl, spec.complexity);
+        for (let s = 0; s < stepsPerBar; s++) {
+          const h = hitAt(pat, s, barOffset, style, rl, spec.complexity, stepsPerBar);
           if (!h) continue;
-          if (barOffset === 1 && s >= 12 && items.length >= 3 && rl.chance(0.7)) continue;
+          if (barOffset === 1 && s >= stepsPerBar - 4 && items.length >= 3 && rl.chance(0.7)) continue;
           if (items.length > 0 && rl() < L.rest * restScale) continue;
 
           if (barOffset === 0 && s === 0) {
             degOff = registerLift + rl.pick([0, 2]);
-          } else if (barOffset === 1 && s >= 8) {
+          } else if (barOffset === 1 && s >= Math.floor(stepsPerBar / 2)) {
             degOff = clamp(degOff + rl.pick([-1, 0, 1]), registerLift - 2, registerLift + 3);
           } else {
             const move = rl.chance(L.leap) ? rl.pick([-3, -2, 2, 3]) : rl.pick([-1, -1, 0, 1, 1, 2]);
@@ -823,9 +924,10 @@ export function generateSong(
         }
       }
       if (items.length === 0) {
+        const midS = Math.floor(stepsPerBar / 2);
         items.push(
           { barOffset: 0, step: 0, degOff: registerLift, dur: 4 * L.legato, vel: 0.85, scoop: true },
-          { barOffset: 0, step: 8, degOff: registerLift + 2, dur: 4 * L.legato, vel: 0.78, scoop: false },
+          { barOffset: 0, step: midS, degOff: registerLift + 2, dur: 4 * L.legato, vel: 0.78, scoop: false },
           { barOffset: 1, step: 2, degOff: registerLift + 1, dur: 6 * L.legato, vel: 0.82, scoop: true }
         );
       }
@@ -841,7 +943,7 @@ export function generateSong(
       const motif =
         sec.type === 'chorus'
           ? chorusMotif
-          : sec.type === 'break' || sec.type === 'intro'
+          : sec.type === 'break' || sec.type === 'intro' || sec.type === 'outro'
             ? slowMotif
             : verseMotif;
       let prevMidi: number | null = null;
@@ -858,7 +960,7 @@ export function generateSong(
             degOff = ni === motif.length - 1 ? 0 : Math.round(degOff * 0.5);
           }
           let curIdx = clamp(rootIdx + degOff, 0, pool.length - 1);
-          if (item.step === 0 || item.step === 8) {
+          if (item.step === 0 || item.step === Math.floor(stepsPerBar / 2)) {
             const cands = pool.filter((m) => ch.pcs.includes(m % 12));
             if (cands.length) {
               const target = pool[curIdx];
@@ -876,7 +978,7 @@ export function generateSong(
             }
           }
           tracks.lead.push({
-            t: (sec.start + curBar) * 16 + item.step,
+            t: (sec.start + curBar) * stepsPerBar + item.step,
             d: item.dur,
             n: midi,
             v: clamp(item.vel * L.vel * (0.68 + 0.3 * sec.inten), 0.2, 0.86),
@@ -893,26 +995,27 @@ export function generateSong(
   const suppressFx =
     !spec.mixModern &&
     (style.indian ||
-      spec.kit === 'damru' ||
+      CULTURAL_ACOUSTIC_KITS.has(spec.kit || '') ||
+      CULTURAL_ACOUSTIC_LEADS.has(activeLeadPatch) ||
       spec.genre === 'classical' ||
       spec.explicitLayers?.drums === false);
   if (style.fx.length && !suppressFx) {
     sections.forEach((sec, i) => {
       const next = sections[i + 1];
-      const start = sec.start * 16;
+      const start = sec.start * stepsPerBar;
       if (sec.type === 'chorus' && i > 0) {
-        if (style.fx.includes('impact')) tracks.fx.push({ t: start, d: 16, n: 0, v: 0.72, track: 'fx', kind: 'impact' });
-        if (style.fx.includes('crash')) tracks.fx.push({ t: start, d: 16, n: 0, v: 0.58, track: 'fx', kind: 'crash' });
+        if (style.fx.includes('impact')) tracks.fx.push({ t: start, d: stepsPerBar, n: 0, v: 0.72, track: 'fx', kind: 'impact' });
+        if (style.fx.includes('crash')) tracks.fx.push({ t: start, d: stepsPerBar, n: 0, v: 0.58, track: 'fx', kind: 'crash' });
       }
       if (next && next.type === 'chorus' && style.fx.includes('riser')) {
         const rbBars = sec.bars >= 8 ? 2 : 1;
-        tracks.fx.push({ t: next.start * 16 - rbBars * 16, d: rbBars * 16, n: 0, v: 0.58, track: 'fx', kind: 'riser' });
+        tracks.fx.push({ t: next.start * stepsPerBar - rbBars * stepsPerBar, d: rbBars * stepsPerBar, n: 0, v: 0.58, track: 'fx', kind: 'riser' });
       }
       if (next && next.type === 'chorus' && style.fx.includes('swell')) {
-        tracks.fx.push({ t: next.start * 16 - 16, d: 16, n: 0, v: 0.62, track: 'fx', kind: 'swell' });
+        tracks.fx.push({ t: next.start * stepsPerBar - stepsPerBar, d: stepsPerBar, n: 0, v: 0.62, track: 'fx', kind: 'swell' });
       }
       if (sec.type === 'break' && style.fx.includes('down')) {
-        tracks.fx.push({ t: start, d: 16, n: 0, v: 0.58, track: 'fx', kind: 'down' });
+        tracks.fx.push({ t: start, d: stepsPerBar, n: 0, v: 0.58, track: 'fx', kind: 'down' });
       }
     });
   }
@@ -954,8 +1057,13 @@ export function nextChordCycleDegree(deg: number): number {
   return (deg + 1) % 7;
 }
 
-export function songDurationSeconds(bars: number, bpm: number): number {
-  return (bars * 4 * 60) / Math.max(40, bpm);
+export function songDurationSeconds(
+  bars: number,
+  bpm: number,
+  timeSignature?: '4/4' | '3/4' | '6/8'
+): number {
+  const beatsPerBar = timeSignature === '3/4' || timeSignature === '6/8' ? 3 : 4;
+  return (bars * beatsPerBar * 60) / Math.max(40, bpm);
 }
 
 export function stepToSeconds(step: number, bpm: number): number {
@@ -1012,16 +1120,18 @@ export function generateBarMotifNotes(
   barIdx: number,
   track: ManualNoteEdit['track']
 ): ManualNoteEdit[] {
-  const stepStart = clamp(barIdx, 0, Math.max(0, song.bars - 1)) * 16;
+  const spb = song.stepsPerBar || 16;
+  const stepStart = clamp(barIdx, 0, Math.max(0, song.bars - 1)) * spb;
   const ch = song.chordAt(stepStart);
   const [lo, hi] = track === 'bass' ? [34, 52] : track === 'chords' ? [52, 72] : [60, 82];
   const pool = scaleNotesInRange(spec.keyPc, spec.scale, lo, hi);
   if (!pool.length) return [];
   const rootMidi = nearestMidi(ch.rootPc, (lo + hi) / 2);
   const rootIdx = nearestIdx(pool, rootMidi);
-  const steps = track === 'bass' ? [0, 6, 8, 12] : track === 'chords' ? [0, 8] : [0, 3, 6, 10, 12];
+  const rawSteps = track === 'bass' ? [0, 6, 8, 12] : track === 'chords' ? [0, 8] : [0, 3, 6, 10, 12];
+  const steps = spb === 12 ? rawSteps.filter((s) => s < 12) : rawSteps;
   const offsets = track === 'bass' ? [0, 0, 4, 2] : track === 'chords' ? [0, 2] : [0, 2, 4, 3, 1];
-  const dur = track === 'chords' ? 6 : 2;
+  const dur = track === 'chords' ? (spb === 12 ? 4 : 6) : 2;
 
   return steps.map((s, idx) => {
     const pIdx = clamp(rootIdx + offsets[idx % offsets.length], 0, pool.length - 1);

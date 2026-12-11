@@ -51,20 +51,24 @@ export function PianoRollPanel({
   onCopyBarToNext,
   onAutoFillBarMotif,
 }: PianoRollPanelProps) {
+  const spb = song.stepsPerBar || 16;
+  const halfLen = Math.ceil(spb / 2);
+
   const findFirstActiveBar = (track: ManualNoteEdit['track']) => {
     const firstEv = song.tracks[track][0];
     if (!firstEv) return 0;
-    return Math.min(Math.max(0, Math.floor(firstEv.t / 16)), Math.max(0, song.bars - 1));
+    return Math.min(Math.max(0, Math.floor(firstEv.t / spb)), Math.max(0, song.bars - 1));
   };
 
   const [barOffset, setBarOffset] = useState(() => findFirstActiveBar(activeTrack));
   const [noteLengthSteps, setNoteLengthSteps] = useState<number>(2);
   const [accentVel, setAccentVel] = useState(false);
+  const [mobilePage, setMobilePage] = useState<0 | 1>(0);
 
   const handleSelectTrack = (track: ManualNoteEdit['track']) => {
     onChangeActiveTrack(track);
-    const start = barOffset * 16;
-    const hasHere = song.tracks[track].some((e) => e.t >= start && e.t < start + 16);
+    const start = barOffset * spb;
+    const hasHere = song.tracks[track].some((e) => e.t >= start && e.t < start + spb);
     if (!hasHere) {
       setBarOffset(findFirstActiveBar(track));
     }
@@ -72,14 +76,14 @@ export function PianoRollPanel({
 
   const maxBars = Math.max(1, song.bars);
   const safeBar = Math.min(barOffset, maxBars - 1);
-  const stepStart = safeBar * 16;
+  const stepStart = safeBar * spb;
   const barChord = song.chordAt(stepStart);
   const chordPcs = new Set(barChord.pcs);
 
   const playheadInBar =
     currentPlayingStep !== null &&
     currentPlayingStep >= stepStart &&
-    currentPlayingStep < stepStart + 16
+    currentPlayingStep < stepStart + spb
       ? currentPlayingStep - stepStart
       : null;
 
@@ -87,7 +91,7 @@ export function PianoRollPanel({
   const scalePitches = scaleNotesInRange(spec.keyPc, spec.scale, lo, hi).slice(-12).reverse();
 
   const barEvents = song.tracks[activeTrack].filter(
-    (e) => e.t >= stepStart && e.t < stepStart + 16
+    (e) => e.t >= stepStart && e.t < stepStart + spb
   );
 
   const manualCount = manualNotes.filter((m) => m.track === activeTrack).length;
@@ -168,7 +172,7 @@ export function PianoRollPanel({
             >
               {Array.from({ length: maxBars }, (_, i) => (
                 <option key={i} value={i}>
-                  Bar {i + 1} · {song.chordAt(i * 16).name}
+                  Bar {i + 1} · {song.chordAt(i * spb).name}
                 </option>
               ))}
             </select>
@@ -270,28 +274,160 @@ export function PianoRollPanel({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <div className="min-w-[640px] space-y-1">
+      {/* Mobile half-bar pager eliminating phone horizontal scroll */}
+      <div className="flex sm:hidden items-center justify-between gap-2">
+        <span className="font-mono-tab text-[11px] uppercase text-[var(--tw-accent)] font-semibold">
+          {barChord.name} · Bar {safeBar + 1}
+        </span>
+        <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)]">
+          <button
+            type="button"
+            onClick={() => setMobilePage(0)}
+            className={`px-2.5 py-1 rounded text-[11px] font-mono-tab font-semibold ${
+              mobilePage === 0
+                ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                : 'text-[var(--tw-fg2)]'
+            }`}
+          >
+            Steps 1–{halfLen}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePage(1)}
+            className={`px-2.5 py-1 rounded text-[11px] font-mono-tab font-semibold ${
+              mobilePage === 1
+                ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                : 'text-[var(--tw-fg2)]'
+            }`}
+          >
+            Steps {halfLen + 1}–{spb}
+          </button>
+        </div>
+      </div>
+
+      {/* Zero-scroll phone half-bar Piano Roll */}
+      <div className="space-y-1 sm:hidden">
+        {scalePitches.map((midi) => {
+          const pc = mod12(midi);
+          const isRoot = pc === barChord.rootPc;
+          const isChordTone = chordPcs.has(pc);
+          const colSteps = Array.from(
+            { length: mobilePage === 0 ? halfLen : spb - halfLen },
+            (_, idx) => (mobilePage === 0 ? idx : halfLen + idx)
+          );
+          return (
+            <div key={midi} className="grid grid-cols-[54px_minmax(0,1fr)] gap-1.5 items-center">
+              <span
+                className={`font-mono-tab text-[11px] text-right pr-1 truncate ${
+                  isRoot
+                    ? 'text-[var(--tw-accent)] font-bold'
+                    : isChordTone
+                      ? 'text-[var(--tw-fg)] font-semibold'
+                      : 'text-[var(--tw-muted)]'
+                }`}
+              >
+                {midiToName(midi)}
+              </span>
+              <div
+                className="grid gap-1"
+                style={{ gridTemplateColumns: `repeat(${colSteps.length}, minmax(0, 1fr))` }}
+              >
+                {colSteps.map((s) => {
+                  const absStep = stepStart + s;
+                  const isPlayCol = playheadInBar === s;
+                  const manualNote = manualNotes.find(
+                    (m) => m.track === activeTrack && Math.round(m.t) === absStep && m.n === midi
+                  );
+                  const manualTail =
+                    !manualNote &&
+                    manualNotes.some(
+                      (m) =>
+                        m.track === activeTrack &&
+                        m.n === midi &&
+                        absStep > Math.round(m.t) &&
+                        absStep < Math.round(m.t) + Math.round(m.d)
+                    );
+                  const isAuto =
+                    !manualNote &&
+                    !manualTail &&
+                    barEvents.some((e) => Math.floor(e.t) === absStep && e.n === midi);
+                  const isAutoTail =
+                    !manualNote &&
+                    !manualTail &&
+                    !isAuto &&
+                    barEvents.some(
+                      (e) =>
+                        e.n === midi &&
+                        absStep > Math.floor(e.t) &&
+                        absStep < Math.floor(e.t + Math.max(1, e.d))
+                    );
+
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      aria-label={`${midiToName(midi)} step ${s + 1}`}
+                      aria-pressed={Boolean(manualNote || isAuto)}
+                      onClick={() =>
+                        onToggleManualNote(
+                          activeTrack,
+                          absStep,
+                          midi,
+                          noteLengthSteps,
+                          accentVel ? 0.96 : 0.8
+                        )
+                      }
+                      className={`h-8 rounded border transition-colors ${
+                        isPlayCol ? 'ring-1 ring-[var(--tw-accent)]' : ''
+                      } ${
+                        manualNote
+                          ? 'bg-[var(--tw-accent)] border-[var(--tw-accent)]'
+                          : manualTail
+                            ? 'bg-[var(--tw-accent)]/45 border-[var(--tw-accent)]/60'
+                            : isAuto
+                              ? 'bg-[var(--t-lead)]/70 border-[var(--t-lead)]'
+                              : isAutoTail
+                                ? 'bg-[var(--t-lead)]/25 border-[var(--t-lead)]/40'
+                                : isChordTone
+                                  ? 'bg-[var(--tw-panel)] border-[var(--tw-line2)]/70'
+                                  : 'bg-[var(--tw-panel2)] border-[var(--tw-line)]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop / Tablet Full-Bar Piano Roll */}
+      <div className="hidden sm:block overflow-x-auto">
+        <div className="min-w-[600px] space-y-1">
           {/* Step beat header with live playhead marker */}
           <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2 items-center pb-0.5">
             <span className="font-mono-tab text-[10px] uppercase text-[var(--tw-accent)] text-right pr-1 truncate">
               {barChord.name}
             </span>
-            <div className="grid grid-cols-16 gap-1">
-              {Array.from({ length: 16 }, (_, s) => {
+            <div
+              className="grid gap-1"
+              style={{ gridTemplateColumns: `repeat(${spb}, minmax(0, 1fr))` }}
+            >
+              {Array.from({ length: spb }, (_, s) => {
                 const isNow = playheadInBar === s;
+                const beatDiv = spec.timeSignature === '6/8' ? 6 : 4;
                 return (
                   <span
                     key={s}
                     className={`font-mono-tab text-[10px] text-center rounded ${
                       isNow
                         ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] font-bold'
-                        : s % 4 === 0
+                        : s % beatDiv === 0
                           ? 'font-bold text-[var(--tw-fg2)]'
                           : 'text-[var(--tw-muted)]/70'
                     }`}
                   >
-                    {s % 4 === 0 ? `${Math.floor(s / 4) + 1}` : '·'}
+                    {s % beatDiv === 0 ? `${Math.floor(s / beatDiv) + 1}` : '·'}
                   </span>
                 );
               })}
@@ -322,8 +458,11 @@ export function PianoRollPanel({
                   )}
                   {midiToName(midi)}
                 </span>
-                <div className="grid grid-cols-16 gap-1">
-                  {Array.from({ length: 16 }, (_, s) => {
+                <div
+                  className="grid gap-1"
+                  style={{ gridTemplateColumns: `repeat(${spb}, minmax(0, 1fr))` }}
+                >
+                  {Array.from({ length: spb }, (_, s) => {
                     const absStep = stepStart + s;
                     const isPlayCol = playheadInBar === s;
                     const manualNote = manualNotes.find(

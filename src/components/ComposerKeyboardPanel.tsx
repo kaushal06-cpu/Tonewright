@@ -7,7 +7,6 @@ import {
   Copy,
   Disc,
   Download,
-  Music,
   Piano,
   Play,
   Plus,
@@ -17,7 +16,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ClipboardPasteAssist } from './ClipboardPasteAssist';
+import { InstrumentSymbol } from './InstrumentIcons';
 import { renderSoloNotesOffline, type SoloOfflineRenderNote } from '../audio/engine';
+import { writeClipboardText, readClipboardText } from '../utils/clipboard';
 import { diatonicChordsForSpec } from '../music/composer';
 import { buildSoloMidi, encodeWav } from '../music/exportUtils';
 import {
@@ -135,6 +137,9 @@ export function ComposerKeyboardPanel({
   const [exportingKind, setExportingKind] = useState<'none' | 'take-wav' | 'pasted-wav'>('none');
   const [sustainPedal, setSustainPedal] = useState(false);
   const [scaleFilter, setScaleFilter] = useState(false);
+  const [mobileKeyMode, setMobileKeyMode] = useState<'alphabet' | 'piano'>('alphabet');
+  const [mobileOctave, setMobileOctave] = useState(4);
+  const [showMobileSharps, setShowMobileSharps] = useState(true);
 
   // Live held/active visual states
   const [heldMidis, setHeldMidis] = useState<Set<number>>(() => new Set());
@@ -153,6 +158,9 @@ export function ComposerKeyboardPanel({
   const [midiSupported] = useState(
     () => typeof navigator !== 'undefined' && 'requestMIDIAccess' in navigator
   );
+  const [pasteNotesAssist, setPasteNotesAssist] = useState(false);
+  const [pasteInternalFallback, setPasteInternalFallback] = useState<string | null>(null);
+  const pasteNotesRef = useRef<HTMLTextAreaElement | null>(null);
 
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const activeKeyMidisRef = useRef<Map<string, number>>(new Map());
@@ -736,8 +744,8 @@ export function ComposerKeyboardPanel({
                 : 'border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-[var(--tw-fg)] hover:border-[var(--tw-accent)]'
             }`}
           >
-            <Music className="w-3.5 h-3.5" />
-            <span className="max-w-[180px] truncate" data-testid="active-studio-instrument-name">
+            <InstrumentSymbol patch={selectedInstrument.patchId} className="w-4 h-4 shrink-0" />
+            <span className="max-w-[160px] sm:max-w-[180px] truncate" data-testid="active-studio-instrument-name">
               {selectedInstrument.name}
             </span>
             {browserOpen ? (
@@ -981,17 +989,23 @@ export function ComposerKeyboardPanel({
                       flashMidisBriefly([60], 220);
                       onAuditionNote(item.patchId, 60, 2, 0.78);
                     }}
-                    className={`text-left px-2.5 py-1.5 rounded-md border transition-colors min-w-0 ${
+                    className={`text-left px-2.5 py-2 rounded-lg border transition-colors min-w-0 flex items-center gap-2 ${
                       isSelected
                         ? 'bg-[var(--tw-accent-soft)] border-[var(--tw-accent)] text-[var(--tw-fg)]'
                         : 'bg-[var(--tw-panel2)] border-[var(--tw-line)] text-[var(--tw-fg2)] hover:border-[var(--tw-accent)] hover:text-[var(--tw-fg)]'
                     }`}
                   >
-                    <span className="block text-[11px] font-semibold truncate text-[var(--tw-fg)]">
-                      {item.name}
-                    </span>
-                    <span className="block font-mono-tab text-[10px] truncate text-[var(--tw-muted)]">
-                      {item.family} · {item.origin}
+                    <InstrumentSymbol
+                      patch={item.patchId}
+                      className={`w-4 h-4 shrink-0 ${isSelected ? 'text-[var(--tw-accent)]' : 'text-[var(--tw-fg2)]'}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[11px] font-semibold truncate text-[var(--tw-fg)]">
+                        {item.name}
+                      </span>
+                      <span className="block font-mono-tab text-[10px] truncate text-[var(--tw-muted)]">
+                        {item.family} · {item.origin}
+                      </span>
                     </span>
                   </button>
                 );
@@ -1083,10 +1097,10 @@ export function ComposerKeyboardPanel({
                 type="button"
                 onClick={async () => {
                   onChangePastedNotesText(formattedTakeText);
-                  try {
-                    await navigator.clipboard.writeText(formattedTakeText);
+                  const ok = await writeClipboardText(formattedTakeText);
+                  if (ok) {
                     onToast('Copied notes to Paste Box & clipboard');
-                  } catch {
+                  } else {
                     onToast('Loaded take into Paste Notes box');
                   }
                 }}
@@ -1148,8 +1162,286 @@ export function ComposerKeyboardPanel({
         </div>
       </div>
 
-      {/* Playable 3-Octave Concert Grand Piano Keyboard (C3–C6 default) */}
-      <div className="space-y-1">
+      {/* Mobile Zero-Scroll Touch Keyboard: Alphabet Grid Pads OR Full-Width 1-Octave Piano */}
+      <div className="md:hidden space-y-2.5" data-testid="mobile-touch-keyboard">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)]">
+            <button
+              type="button"
+              data-testid="mobile-keys-alphabet-tab"
+              onClick={() => setMobileKeyMode('alphabet')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                mobileKeyMode === 'alphabet'
+                  ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                  : 'text-[var(--tw-fg2)]'
+              }`}
+            >
+              Alphabet Keys
+            </button>
+            <button
+              type="button"
+              data-testid="mobile-keys-piano-tab"
+              onClick={() => setMobileKeyMode('piano')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap ${
+                mobileKeyMode === 'piano'
+                  ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                  : 'text-[var(--tw-fg2)]'
+              }`}
+            >
+              1-Oct Piano
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {mobileKeyMode === 'alphabet' && (
+              <button
+                type="button"
+                onClick={() => setShowMobileSharps((s) => !s)}
+                className={`h-7 px-2 rounded-md border text-[11px] font-mono-tab font-semibold ${
+                  showMobileSharps
+                    ? 'bg-[var(--tw-accent-soft)] border-[var(--tw-accent)] text-[var(--tw-accent)]'
+                    : 'bg-[var(--tw-panel2)] border-[var(--tw-line)] text-[var(--tw-muted)]'
+                }`}
+              >
+                # Sharps
+              </button>
+            )}
+            <div className="flex items-center gap-1 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)] px-1.5 py-0.5">
+              <button
+                type="button"
+                aria-label="Mobile octave down"
+                onClick={() => setMobileOctave((o) => clamp(o - 1, 2, 6))}
+                className="w-6 h-6 text-xs font-bold text-[var(--tw-fg2)]"
+              >
+                -
+              </button>
+              <span className="font-mono-tab text-[11px] font-bold text-[var(--tw-fg)] px-1 whitespace-nowrap">
+                Oct {mobileOctave}
+              </span>
+              <button
+                type="button"
+                aria-label="Mobile octave up"
+                onClick={() => setMobileOctave((o) => clamp(o + 1, 2, 6))}
+                className="w-6 h-6 text-xs font-bold text-[var(--tw-fg2)]"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {(() => {
+          const mobBase = (mobileOctave + 1) * 12; // e.g. C4 = 60
+          const naturals = [
+            { semi: 0, alpha: 'A', note: 'C', sargam: 'Sa' },
+            { semi: 2, alpha: 'S', note: 'D', sargam: 'Re' },
+            { semi: 4, alpha: 'D', note: 'E', sargam: 'Ga' },
+            { semi: 5, alpha: 'F', note: 'F', sargam: 'Ma' },
+            { semi: 7, alpha: 'G', note: 'G', sargam: 'Pa' },
+            { semi: 9, alpha: 'H', note: 'A', sargam: 'Dha' },
+            { semi: 11, alpha: 'J', note: 'B', sargam: 'Ni' },
+            { semi: 12, alpha: 'K', note: 'C', sargam: "Sa'" },
+          ];
+          const sharps = [
+            { semi: 1, alpha: '1', label: 'C#', whiteIdx: 0 },
+            { semi: 3, alpha: '2', label: 'D#', whiteIdx: 1 },
+            { semi: 6, alpha: '3', label: 'F#', whiteIdx: 3 },
+            { semi: 8, alpha: '4', label: 'G#', whiteIdx: 4 },
+            { semi: 10, alpha: '5', label: 'A#', whiteIdx: 5 },
+          ];
+
+          if (mobileKeyMode === 'alphabet') {
+            return (
+              <div className="space-y-2" data-testid="mobile-alphabet-pad-grid">
+                {showMobileSharps && (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {sharps.map((sh) => {
+                      const midi = mobBase + sh.semi;
+                      const pc = mod12(midi);
+                      const inScale = scaleSet.has(pc);
+                      const disabled = scaleFilter && !inScale;
+                      const isDown = isMidiActive(midi);
+                      const oct = Math.floor(midi / 12) - 1;
+                      return (
+                        <button
+                          key={sh.semi}
+                          type="button"
+                          disabled={disabled}
+                          data-testid={`mob-alpha-key-${sh.alpha}`}
+                          aria-pressed={isDown}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            pressKeyDown(`mob-${midi}`, midi, 0.86);
+                          }}
+                          onPointerUp={() => releaseKeyUp(`mob-${midi}`)}
+                          onPointerLeave={() => releaseKeyUp(`mob-${midi}`)}
+                          onPointerCancel={() => releaseKeyUp(`mob-${midi}`)}
+                          className={`min-h-[44px] rounded-lg border flex flex-col items-center justify-center select-none ${
+                            isDown
+                              ? 'bg-[var(--tw-accent)] border-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                              : disabled
+                                ? 'bg-zinc-900/60 border-[var(--tw-line)] opacity-35'
+                                : 'bg-zinc-900 border-zinc-700 text-zinc-100'
+                          }`}
+                        >
+                          <span className="font-mono-tab text-[10px] opacity-70">{sh.alpha}</span>
+                          <span className="font-mono-tab text-xs font-bold leading-tight">
+                            {sh.label}{oct}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-4 gap-2">
+                  {naturals.map((nt) => {
+                    const midi = mobBase + nt.semi;
+                    const pc = mod12(midi);
+                    const inScale = scaleSet.has(pc);
+                    const disabled = scaleFilter && !inScale;
+                    const isDown = isMidiActive(midi);
+                    const oct = Math.floor(midi / 12) - 1;
+                    return (
+                      <button
+                        key={nt.semi}
+                        type="button"
+                        disabled={disabled}
+                        data-testid={`mob-alpha-key-${nt.alpha}`}
+                        aria-pressed={isDown}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          pressKeyDown(`mob-${midi}`, midi, 0.88);
+                        }}
+                        onPointerUp={() => releaseKeyUp(`mob-${midi}`)}
+                        onPointerLeave={() => releaseKeyUp(`mob-${midi}`)}
+                        onPointerCancel={() => releaseKeyUp(`mob-${midi}`)}
+                        className={`min-h-[58px] rounded-xl border p-1.5 flex flex-col items-center justify-between select-none shadow-sm ${
+                          isDown
+                            ? 'bg-[var(--tw-accent)] border-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                            : disabled
+                              ? 'bg-[var(--tw-panel)] border-[var(--tw-line)] opacity-35'
+                              : 'bg-[var(--tw-panel2)] border-[var(--tw-line2)] text-[var(--tw-fg)] hover:border-[var(--tw-accent)]'
+                        }`}
+                      >
+                        <div className="w-full flex items-center justify-between px-0.5">
+                          <span className="font-mono-tab text-[10px] font-semibold opacity-75">
+                            {nt.note}{oct}
+                          </span>
+                          {inScale && (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isDown ? 'bg-[var(--tw-accent-ink)]' : 'bg-[var(--tw-accent)]'
+                              }`}
+                            />
+                          )}
+                        </div>
+                        <span className="font-display text-lg font-extrabold leading-none">
+                          {nt.alpha}
+                        </span>
+                        <span className="font-mono-tab text-[10px] opacity-75 leading-none">
+                          {nt.sargam}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
+          // Zero-scroll 1-Octave Fit Piano across full phone width with finger slide glissando
+          return (
+            <div
+              className="relative w-full h-36 select-none rounded-b-xl bg-zinc-950/20 p-[1px]"
+              data-testid="mobile-fit-piano"
+            >
+              <div className="grid grid-cols-8 h-full">
+                {naturals.map((nt) => {
+                  const midi = mobBase + nt.semi;
+                  const pc = mod12(midi);
+                  const inScale = scaleSet.has(pc);
+                  const disabled = scaleFilter && !inScale;
+                  const isDown = isMidiActive(midi);
+                  const oct = Math.floor(midi / 12) - 1;
+                  return (
+                    <button
+                      key={nt.semi}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={isDown}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        pressKeyDown(`mobp-${midi}`, midi, 0.88);
+                      }}
+                      onPointerEnter={(e) => {
+                        if (e.buttons === 1) pressKeyDown(`mobp-${midi}`, midi, 0.88);
+                      }}
+                      onPointerUp={() => releaseKeyUp(`mobp-${midi}`)}
+                      onPointerLeave={() => releaseKeyUp(`mobp-${midi}`)}
+                      onPointerCancel={() => releaseKeyUp(`mobp-${midi}`)}
+                      className={`h-full rounded-b-lg border flex flex-col justify-end items-center pb-2 ${
+                        isDown
+                          ? 'bg-[var(--tw-accent)] border-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                          : disabled
+                            ? 'bg-[var(--tw-panel)] border-[var(--tw-line)] opacity-35'
+                            : 'bg-gradient-to-b from-[#fdfcf9] to-[#ebe6da] dark:from-[#222937] dark:to-[#181e29] border-[var(--tw-line2)] text-[var(--tw-fg)]'
+                      }`}
+                    >
+                      <span className="font-mono-tab text-[10px] font-bold leading-none">
+                        {nt.alpha}
+                      </span>
+                      <span className="font-mono-tab text-[9px] opacity-75 mt-0.5 leading-none">
+                        {nt.note}{oct}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="pointer-events-none absolute inset-x-[1px] top-[1px] h-[56%]">
+                {sharps.map((sh) => {
+                  const midi = mobBase + sh.semi;
+                  const pc = mod12(midi);
+                  const inScale = scaleSet.has(pc);
+                  const disabled = scaleFilter && !inScale;
+                  const isDown = isMidiActive(midi);
+                  const bw = (100 / 8) * 0.66;
+                  const leftPct = ((sh.whiteIdx + 1) / 8) * 100 - bw / 2;
+                  return (
+                    <button
+                      key={sh.semi}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={isDown}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        pressKeyDown(`mobp-${midi}`, midi, 0.88);
+                      }}
+                      onPointerUp={() => releaseKeyUp(`mobp-${midi}`)}
+                      onPointerLeave={() => releaseKeyUp(`mobp-${midi}`)}
+                      onPointerCancel={() => releaseKeyUp(`mobp-${midi}`)}
+                      style={{ left: `${leftPct}%`, width: `${bw}%` }}
+                      className={`pointer-events-auto absolute top-0 h-full rounded-b-md border flex flex-col justify-end items-center pb-1.5 shadow-md ${
+                        isDown
+                          ? 'bg-[var(--tw-accent)] border-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                          : disabled
+                            ? 'bg-zinc-900 border-zinc-800 opacity-30'
+                            : 'bg-gradient-to-b from-zinc-800 to-zinc-950 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      <span className="font-mono-tab text-[9px] leading-none">{sh.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Desktop Playable 3-Octave Concert Grand Piano Keyboard (C3–C6 default) */}
+      <div className="hidden md:block space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-tab text-[var(--tw-muted)]">
           <span>
             Press &amp; hold keys with mouse or keyboard (low{' '}
@@ -1326,33 +1618,54 @@ export function ComposerKeyboardPanel({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-start">
-          <textarea
-            data-testid="paste-notes-input"
-            aria-label="Paste instrument notes"
-            rows={2}
-            value={pastedNotesText}
-            onChange={(e) => {
-              clearAutoPlayback();
-              onChangePastedNotesText(e.target.value);
-            }}
-            placeholder="Paste notes e.g.: C4:1/8 D4:1/8 E4:1/8 E4:1/8 | (C4+E4+G4):1/4 D4:1/8 E4:1/4"
-            className="w-full rounded-lg bg-[var(--tw-bg)] border border-[var(--tw-line2)] px-3 py-2 font-mono-tab text-xs text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:border-[var(--tw-accent)] focus:outline-none resize-y"
-          />
+          <div className="space-y-2">
+            <textarea
+              ref={pasteNotesRef}
+              data-testid="paste-notes-input"
+              aria-label="Paste instrument notes"
+              rows={2}
+              value={pastedNotesText}
+              onPaste={() => setPasteNotesAssist(false)}
+              onChange={(e) => {
+                setPasteNotesAssist(false);
+                clearAutoPlayback();
+                onChangePastedNotesText(e.target.value);
+              }}
+              placeholder="Paste notes e.g.: C4:1/8 D4:1/8 E4:1/8 E4:1/8 | (C4+E4+G4):1/4 D4:1/8 E4:1/4"
+              className="w-full rounded-lg bg-[var(--tw-bg)] border border-[var(--tw-line2)] px-3 py-2 font-mono-tab text-xs text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:border-[var(--tw-accent)] focus:outline-none resize-y"
+            />
+            <ClipboardPasteAssist
+              open={pasteNotesAssist}
+              label="Paste notes here (Ctrl+V / Cmd+V or tap Paste)"
+              internalFallback={pasteInternalFallback}
+              onPasteText={(txt) => {
+                clearAutoPlayback();
+                onChangePastedNotesText(txt);
+                onToast('Pasted notes from clipboard');
+              }}
+              onClose={() => setPasteNotesAssist(false)}
+            />
+          </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={async () => {
-                try {
-                  const txt = await navigator.clipboard.readText();
-                  if (txt) {
-                    clearAutoPlayback();
-                    onChangePastedNotesText(txt);
-                    onToast('Pasted notes from clipboard');
-                  }
-                } catch {
-                  onToast('Press Ctrl+V inside the note box to paste.');
+                pasteNotesRef.current?.focus();
+                const res = await readClipboardText();
+                if (res.status === 'ok' && res.text !== null) {
+                  setPasteNotesAssist(false);
+                  clearAutoPlayback();
+                  onChangePastedNotesText(res.text);
+                  onToast('Pasted notes from clipboard');
+                  return;
                 }
+                if (res.status === 'empty' && !res.internalFallback) {
+                  onToast('Clipboard is empty.');
+                  return;
+                }
+                setPasteInternalFallback(res.internalFallback);
+                setPasteNotesAssist(true);
               }}
               className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-xs font-semibold text-[var(--tw-fg2)] hover:text-[var(--tw-fg)] whitespace-nowrap"
             >

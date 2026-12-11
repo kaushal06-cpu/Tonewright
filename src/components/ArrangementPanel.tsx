@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react';
 import { Lock, Shuffle, Unlock } from 'lucide-react';
+import { DrumKitSymbol, InstrumentSymbol } from './InstrumentIcons';
 import type { GeneratedSong, TrackId, TrackMixState } from '../types/music';
 import {
   INDIAN_PATCHES,
   PATCH_LABEL,
   PATCH_OPTIONS,
+  STYLES,
   TRACKS,
   TRACK_COLOR_VAR,
   TRACK_LABEL,
@@ -83,18 +85,19 @@ export function ArrangementPanel({
       c.fillStyle = isDark ? '#0b0e13' : '#f4f1ea';
       c.fillRect(0, 0, W, H);
 
+      const spb = song.stepsPerBar || 16;
       const px = (step: number) => (step / Math.max(1, song.T)) * W;
       song.sections.forEach((sec, i) => {
         if (i % 2 === 1) {
           c.fillStyle = isDark ? '#121720' : '#fbf9f4';
-          c.fillRect(px(sec.start * 16), 0, px(sec.bars * 16), H);
+          c.fillRect(px(sec.start * spb), 0, px(sec.bars * spb), H);
         }
       });
 
       c.strokeStyle = isDark ? '#232b39' : '#dcd6c8';
       c.lineWidth = 1;
       for (let b = 0; b <= song.bars; b += 4) {
-        const x = Math.round(px(b * 16)) + 0.5;
+        const x = Math.round(px(b * spb)) + 0.5;
         c.beginPath();
         c.moveTo(x, 0);
         c.lineTo(x, H);
@@ -183,11 +186,12 @@ export function ArrangementPanel({
         <div className="flex gap-1 h-8">
           {song.sections.map((sec) => {
             const active = sec.idx === currentSectionIdx;
+            const spb = song.stepsPerBar || 16;
             return (
               <button
                 key={sec.idx}
                 type="button"
-                onClick={() => onSeek(sec.start * 16)}
+                onClick={() => onSeek(sec.start * spb)}
                 style={{ flexGrow: sec.bars, flexBasis: 0 }}
                 className={`min-w-0 px-2 rounded-md text-left font-mono-tab text-[11px] truncate transition-colors border ${
                   active
@@ -227,6 +231,17 @@ export function ArrangementPanel({
                     className="w-2.5 h-2.5 rounded-sm shrink-0"
                     style={{ backgroundColor: TRACK_COLOR_VAR[t] }}
                   />
+                  {t === 'drums' ? (
+                    <DrumKitSymbol
+                      kit={song.spec.kit || STYLES[song.spec.genre].kit}
+                      className="w-4 h-4 shrink-0 text-[var(--tw-fg2)]"
+                    />
+                  ) : patchable ? (
+                    <InstrumentSymbol
+                      patch={patches[t] || patchList[0]}
+                      className="w-4 h-4 shrink-0 text-[var(--tw-fg2)]"
+                    />
+                  ) : null}
                   <span className="font-semibold text-sm text-[var(--tw-fg)] truncate">
                     {TRACK_LABEL[t]}
                   </span>

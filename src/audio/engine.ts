@@ -306,9 +306,11 @@ class StudioAudioEngine {
       const windowEnd = wrappedStep + 1;
       const baseTime = stepTime;
 
-      if (this.metronomeEnabled && wrappedStep % 4 === 0) {
+      const spb = song.stepsPerBar || 16;
+      const beatDiv = spec.timeSignature === '6/8' ? 6 : 4;
+      if (this.metronomeEnabled && wrappedStep % beatDiv === 0) {
         const clickTime = Math.max(now + 0.005, baseTime);
-        this.playMetronomeClick(clickTime, wrappedStep % 16 === 0);
+        this.playMetronomeClick(clickTime, wrappedStep % spb === 0);
       }
 
       const kit = spec.kit || style.kit;

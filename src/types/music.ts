@@ -116,6 +116,7 @@ export interface CompositionSpec {
   texture: TextureId;
   drums: boolean;
   bars: number;
+  hasExplicitLength?: boolean;
   chordBars?: 1 | 2 | 4;
   progression: number[] | null;
   bridgeProgression?: number[] | null;
@@ -186,6 +187,7 @@ export interface GeneratedSong {
   spec: CompositionSpec;
   seed: string;
   bars: number;
+  stepsPerBar: number;
   T: number; // total steps
   sections: SectionPlan[];
   tracks: Record<TrackId, SongEvent[]>;

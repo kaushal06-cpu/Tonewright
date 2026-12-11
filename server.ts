@@ -321,7 +321,7 @@ const SURPRISE_ARCS = [
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
@@ -464,7 +464,6 @@ Include specific playable instruments (such as Rhodes, tenor sax, nylon guitar, 
 Do NOT repeat or closely resemble any of these recent prompts:
 ${recent.map((r, i) => `${i + 1}. ${r}`).join('\n') || '(none)'}`,
           config: {
-            temperature: 1.15,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         })
@@ -496,9 +495,12 @@ ${recent.map((r, i) => `${i + 1}. ${r}`).join('\n') || '(none)'}`,
 
       const fileName = String(req.body?.fileName ?? '').slice(0, 180);
       const dspSummary = req.body?.dspSummary ? String(req.body.dspSummary).slice(0, 2500) : '';
-      const visualStatsText = req.body?.visualStats ? JSON.stringify(req.body.visualStats).slice(0, 1500) : '';
       const videoMetaText = req.body?.videoMetadata ? JSON.stringify(req.body.videoMetadata).slice(0, 1500) : '';
       const targetBars = Math.max(8, Math.min(48, Number(req.body?.bars) || 16));
+      const mixModern = Boolean(req.body?.mixModern);
+      const culturalModeNote = mixModern
+        ? 'MODE: MIX MODERN ALLOWED — Preserve authentic melody/instruments and pair with fitting modern rhythmic backing where natural.'
+        : 'MODE: ORIGINAL ONLY (PURE AUTHENTIC) — If the scene, culture, devotional motif, historical setting, or solo acoustic moment calls for traditional, classical, folk, or sacred sound, keep instrumentation 100% pure acoustic/traditional (NO electronic synths, NO sub808/reese/warmpad/lofi beats, recommendedMixModern: false). Only use electronic/modern synths when the scene itself is genuinely modern/urban/neon/sci-fi/club.';
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
@@ -538,26 +540,26 @@ ${recent.map((r, i) => `${i + 1}. ${r}`).join('\n') || '(none)'}`,
       let taskPrompt = '';
       if (kind === 'audio' || (kind === 'video' && req.body?.wavBase64)) {
         taskPrompt = `Analyze this uploaded ${kind === 'video' ? 'video song/audio track' : 'audio/song'} ("${fileName}").
+${culturalModeNote}
 Even if the recording is rough, noisy, uneven, phone-mic recorded, humming, instrumental, or sung in ANY language (Hindi, Punjabi, Tamil, Arabic, Japanese, Korean, Spanish, English, etc.):
 1. Listen past noise/grit and extract the exact clean musical melody pitch-by-pitch into \`exactMelody\` (step 0..255 at 16 steps/bar, exact scientific note like C4/D#4/Bb3, durSteps, vel) and matching bar-by-bar harmony into \`exactChords\`.
 2. Identify the true key, scale/raga, tempo (bpm), genre, detected language or cultural tradition (\`detectedLanguageOrStyle\`), and choose the closest real acoustic/studio instruments from the allowed patch lists (\`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`).
-3. Keep \`warmth\` clean (<= 24) so the decoded notes play crisply without distortion.
+3. Describe the musical performance, setting, and narrative clearly in \`sceneSummary\` and keep \`warmth\` clean (<= 24).
 ${dspSummary ? `\nClient DSP pitch/beat telemetry to cross-check & refine:\n${dspSummary}` : ''}
 ${videoMetaText ? `\nVideo metadata & keyframes also attached:\n${videoMetaText}` : ''}`;
       } else if (kind === 'image') {
-        taskPrompt = `Deeply scan and interpret this uploaded photo ("${fileName}") as a film composer:
-1. Read the entire image carefully: foreground subjects, background landscape/architecture, weather, time of day, lighting, cultural identity, colors, emotion, and the story the photo communicates.
-2. Describe what you see and feel in \`sceneSummary\` and \`detectedLanguageOrStyle\`.
-3. Compose an original, deeply fitting arrangement matching the exact nature of the image (genre, bpm, key, scale/raga, \`texture\` such as rain/ocean/wind/vinyl/none, authentic instruments, \`verseLeadPhrase\`, \`chorusLeadPhrase\`, and an expressive \`exactMelody\` + \`exactChords\` across ${targetBars} bars if a clear lyrical theme fits).
-${visualStatsText ? `\nMeasured image color/lighting profile:\n${visualStatsText}` : ''}`;
+        taskPrompt = `Inspect and deeply read what is actually depicted inside this uploaded photo ("${fileName}") like an attentive film composer—NEVER rely superficially on overall tint or background color!
+${culturalModeNote}
+1. Identify the CONCRETE VISUAL CONTENT directly from pixels: who/what is the foreground subject (people, facial expression, traditional attire, musical instrument, temple/monument, mountain peak, ocean storm, bustling street market, sports action, cozy interior, etc.), cultural/geographic context, narrative emotion, and physical lighting.
+2. Explain in \`sceneSummary\` the exact objects, characters, setting, and action you observed in the image and why your musical arrangement mirrors THAT specific subject (so two different photos with the same sky/background color receive distinctly tailored scores!). Set \`detectedLanguageOrStyle\` accurately.
+3. Compose a deeply tailored score across ${targetBars} bars: match genre, exact \`timeSignature\` (4/4, 3/4, or 6/8), bpm, key, scale/raga, authentic acoustic/cultural or studio instruments, \`texture\`, \`verseLeadPhrase\`, \`chorusLeadPhrase\`, and expressive \`exactMelody\` + \`exactChords\`.`;
       } else {
         taskPrompt = `This uploaded video ("${fileName}") has NO audible soundtrack (silent video).
-Scan ALL chronological video frames attached plus its metadata:
-1. Understand the complete scenario, setting, background, lighting shifts, subject action, cultural context, and motion pace from start frame to climax to ending frame.
-2. Describe the visual story and why this music matches every moment in \`sceneSummary\` and \`detectedLanguageOrStyle\`.
-3. Compose a soundtrack timed cleanly to ${targetBars} bars covering the video's mood arc (use \`sectionOverrides\` to mirror calm intro vs active peak vs outro), selecting the exact tempo (bpm), key, scale, ambient \`texture\`, authentic instruments, \`verseLeadPhrase\`, and \`chorusLeadPhrase\`.
-${videoMetaText ? `\nVideo metadata:\n${videoMetaText}` : ''}
-${visualStatsText ? `\nVisual motion & palette telemetry:\n${visualStatsText}` : ''}`;
+Carefully watch ALL chronological frames attached from start to finish:
+${culturalModeNote}
+1. Describe in \`sceneSummary\` the ACTUAL sequence of events, specific subjects, faces/gestures, location, architecture/nature, cultural markers, and pacing/motion shifts from opening shot to climax to ending frame—do NOT generalize purely from background tint!
+2. Compose a custom soundtrack across ${targetBars} bars that follows the video's visual narrative arc and cut energy (use \`sectionOverrides\` to contrast calm intro, active peak, and resolution), selecting authentic genre, \`timeSignature\` (4/4, 3/4, or 6/8), bpm, key, scale/raga, ambient \`texture\`, instruments, \`verseLeadPhrase\`, and \`chorusLeadPhrase\`.
+${videoMetaText ? `\nVideo duration/dimensions metadata:\n${videoMetaText}` : ''}`;
       }
 
       parts.push({ text: taskPrompt });
@@ -569,6 +571,7 @@ ${visualStatsText ? `\nVisual motion & palette telemetry:\n${visualStatsText}` :
           contents: { parts },
           config: {
             systemInstruction: `You are Tonewright's Master Audio Decoder & Visual Film Composer.
+Always prioritize concrete visual subject, cultural authenticity, and narrative action over generic color stereotypes.
 Return strict JSON adhering to the schema. Ensure every patch ID matches the schema allowlists, keep warmth <= 26 for pristine clarity, and produce deeply faithful musical results.`,
             responseMimeType: 'application/json',
             responseSchema: ANALYZE_MEDIA_SCHEMA,

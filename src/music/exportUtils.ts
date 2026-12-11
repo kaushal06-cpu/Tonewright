@@ -76,8 +76,12 @@ export function buildMidi(song: GeneratedSong): Uint8Array {
 
   const tracksData: Uint8Array[] = [];
 
-  // Tempo track
+  const tsNum = song.spec.timeSignature === '3/4' ? 3 : song.spec.timeSignature === '6/8' ? 6 : 4;
+  const tsDenPow = song.spec.timeSignature === '6/8' ? 3 : 2;
+
+  // Tempo & time signature track
   const tempoBytes: number[] = [
+    0x00, 0xff, 0x58, 0x04, tsNum, tsDenPow, 24, 8,
     0x00, 0xff, 0x51, 0x03,
     (usPerBeat >> 16) & 0xff,
     (usPerBeat >> 8) & 0xff,

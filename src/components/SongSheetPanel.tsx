@@ -1,6 +1,9 @@
-import { ArrowDown, ArrowUp, Copy, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ClipboardPasteAssist } from './ClipboardPasteAssist';
+import { DrumKitSymbol, InstrumentSymbol } from './InstrumentIcons';
 import { generateSectionChordChart } from '../music/composer';
-import { PATCH_LABEL, STYLES, TRACK_LABEL } from '../music/styles';
+import { KIT_LABEL, PATCH_LABEL, STYLES, TRACK_LABEL } from '../music/styles';
 import type {
   CompositionSpec,
   GeneratedSong,
@@ -8,6 +11,7 @@ import type {
   SectionBlockSpec,
   SectionType,
 } from '../types/music';
+import { readClipboardText, writeClipboardText } from '../utils/clipboard';
 
 interface SongSheetPanelProps {
   spec: CompositionSpec;
@@ -60,14 +64,35 @@ export function SongSheetPanel({
   onChangeLyricConcept,
   onToast,
 }: SongSheetPanelProps) {
+  const [pasteAssistOpen, setPasteAssistOpen] = useState(false);
+  const [pasteInternalFallback, setPasteInternalFallback] = useState<string | null>(null);
+  const lyricRef = useRef<HTMLTextAreaElement | null>(null);
+
   const handleCopyChart = async () => {
     const chart = generateSectionChordChart(song);
-    try {
-      await navigator.clipboard.writeText(chart);
+    const copied = await writeClipboardText(chart);
+    if (copied) {
       onToast('Copied chord chart & section sheet');
-    } catch {
-      onToast('Clipboard unavailable — export ZIP or JSON for sheet text.');
+    } else {
+      onToast('Saved chart to quick clipboard — export ZIP/JSON for full file.');
     }
+  };
+
+  const handlePasteLyric = async () => {
+    lyricRef.current?.focus();
+    const res = await readClipboardText();
+    if (res.status === 'ok' && res.text !== null) {
+      setPasteAssistOpen(false);
+      onChangeLyricConcept(res.text);
+      onToast('Pasted notes from clipboard');
+      return;
+    }
+    if (res.status === 'empty' && !res.internalFallback) {
+      onToast('Clipboard is empty.');
+      return;
+    }
+    setPasteInternalFallback(res.internalFallback);
+    setPasteAssistOpen(true);
   };
 
   return (
@@ -81,44 +106,80 @@ export function SongSheetPanel({
             {(['lead', 'chords', 'bass', 'pad', 'arp'] as const).map((k) => {
               const p = spec.patches[k] || STYLES[spec.genre][k].patch[0];
               return (
-                <div key={k} className="flex justify-between py-2">
+                <div key={k} className="flex justify-between items-center py-2">
                   <span className="text-[var(--tw-muted)]">{TRACK_LABEL[k]}</span>
-                  <span className="font-medium text-[var(--tw-fg)]">{PATCH_LABEL[p] || p}</span>
+                  <span className="inline-flex items-center gap-2 font-medium text-[var(--tw-fg)]">
+                    <InstrumentSymbol patch={p} className="w-4 h-4 text-[var(--tw-accent)] shrink-0" />
+                    <span>{PATCH_LABEL[p] || p}</span>
+                  </span>
                 </div>
               );
             })}
-            <div className="flex justify-between py-2">
+            <div className="flex justify-between items-center py-2">
               <span className="text-[var(--tw-muted)]">Drums</span>
-              <span className="font-medium text-[var(--tw-fg)]">
-                {spec.drums ? spec.kit || STYLES[spec.genre].kit : 'Drumless'}
+              <span className="inline-flex items-center gap-2 font-medium text-[var(--tw-fg)]">
+                <DrumKitSymbol
+                  kit={spec.drums ? spec.kit || STYLES[spec.genre].kit : ''}
+                  className="w-4 h-4 text-[var(--tw-accent)] shrink-0"
+                />
+                <span>
+                  {spec.drums
+                    ? KIT_LABEL[spec.kit || STYLES[spec.genre].kit] || spec.kit || STYLES[spec.genre].kit
+                    : 'Drumless'}
+                </span>
               </span>
             </div>
           </div>
         </div>
 
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-muted)]">
               Songwriting &amp; Lyric Pad
             </h3>
-            <button
-              type="button"
-              onClick={() => void handleCopyChart()}
-              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-[11px] font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] whitespace-nowrap"
-            >
-              <Copy className="w-3 h-3" />
-              Copy Chord Chart
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handlePasteLyric()}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-[11px] font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] whitespace-nowrap"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                Paste
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyChart()}
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--tw-line2)] bg-[var(--tw-panel2)] text-[11px] font-semibold text-[var(--tw-fg)] hover:border-[var(--tw-accent)] whitespace-nowrap"
+              >
+                <Copy className="w-3 h-3" />
+                Copy Chord Chart
+              </button>
+            </div>
           </div>
 
           <textarea
+            ref={lyricRef}
             aria-label="Songwriting and lyric notes"
             data-testid="lyric-sketchpad"
             rows={5}
             value={spec.lyricConcept || ''}
-            onChange={(e) => onChangeLyricConcept(e.target.value)}
+            onPaste={() => setPasteAssistOpen(false)}
+            onChange={(e) => {
+              setPasteAssistOpen(false);
+              onChangeLyricConcept(e.target.value);
+            }}
             placeholder="Write lyric lines, vocal hooks, cue notes, or dynamic reminders for each section..."
             className="w-full rounded-xl bg-[var(--tw-bg)] border border-[var(--tw-line2)] p-3 text-sm leading-relaxed text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:border-[var(--tw-accent)] focus:outline-none resize-y"
+          />
+
+          <ClipboardPasteAssist
+            open={pasteAssistOpen}
+            internalFallback={pasteInternalFallback}
+            onPasteText={(txt) => {
+              onChangeLyricConcept(txt);
+              onToast('Pasted notes from clipboard');
+            }}
+            onClose={() => setPasteAssistOpen(false)}
           />
 
           <p className="font-mono-tab text-[11px] text-[var(--tw-muted)]">
@@ -179,7 +240,7 @@ export function SongSheetPanel({
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => onSeek(sec.start * 16)}
+                    onClick={() => onSeek(sec.start * (song.stepsPerBar || 16))}
                     className="text-left min-w-0 hover:underline underline-offset-4"
                     title="Jump playhead to this section"
                   >

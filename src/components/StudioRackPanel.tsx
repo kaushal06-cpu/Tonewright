@@ -1,4 +1,5 @@
 import { RotateCcw, Timer, Volume2 } from 'lucide-react';
+import { DrumKitSymbol } from './InstrumentIcons';
 import type { ChordQuality, CompositionSpec, GenreId, ScaleId, TextureId } from '../types/music';
 import {
   INDIAN_KITS_LIST,
@@ -68,7 +69,7 @@ export function StudioRackPanel({
     <section
       id="studio-section"
       aria-label="Studio and Mastering Console"
-      className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-5 md:p-6 space-y-6"
+      className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-5 md:space-y-6"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-display text-lg font-bold text-[var(--tw-fg)]">Studio &amp; Mastering</h2>
@@ -273,7 +274,10 @@ export function StudioRackPanel({
             </label>
 
             <label className="space-y-1 block">
-              <span className="font-mono-tab text-[11px] uppercase text-[var(--tw-muted)]">Drum Kit</span>
+              <span className="inline-flex items-center gap-1.5 font-mono-tab text-[11px] uppercase text-[var(--tw-muted)]">
+                <DrumKitSymbol kit={spec.kit || STYLES[spec.genre].kit} className="w-3.5 h-3.5 text-[var(--tw-accent)]" />
+                Drum Kit
+              </span>
               <select
                 aria-label="Percussion kit"
                 value={spec.kit || ''}

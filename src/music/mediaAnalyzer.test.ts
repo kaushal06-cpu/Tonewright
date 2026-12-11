@@ -193,3 +193,73 @@ test('formatDecodedNotesSummary renders concise note names, tempo, and key', () 
   assert.ok(summary.includes('BPM'));
   assert.ok(summary.includes('C4'));
 });
+
+test('classifyVisualFeatures differentiates distinct subjects that share identical color and luminance', () => {
+  const sharedColorBase: VisualFrameStats = {
+    avgLuminance: 0.34,
+    contrast: 0.32,
+    warmRatio: 0.42,
+    coolRatio: 0.14,
+    greenRatio: 0.12,
+    saturation: 0.4,
+    edgeEnergy: 0.25,
+    motionScore: 0.04,
+    dominantHex: '#7a5a42',
+    aspectRatio: 4 / 3,
+    width: 1024,
+    height: 768,
+  };
+
+  // Portrait focused tightly in center with quiet background
+  const portraitScene = classifyVisualFeatures({
+    ...sharedColorBase,
+    centerEdgeDensity: 0.38,
+    peripheryEdgeDensity: 0.08,
+    verticalEdgeRatio: 0.14,
+    horizontalEdgeRatio: 0.12,
+    topLuminance: 0.36,
+    bottomLuminance: 0.3,
+    hueEntropy: 0.28,
+  });
+
+  // Tall architectural colonnade / temple structure with strong vertical lines
+  const cathedralScene = classifyVisualFeatures({
+    ...sharedColorBase,
+    centerEdgeDensity: 0.22,
+    peripheryEdgeDensity: 0.2,
+    verticalEdgeRatio: 0.36,
+    horizontalEdgeRatio: 0.12,
+    topLuminance: 0.46,
+    bottomLuminance: 0.2,
+    hueEntropy: 0.3,
+  });
+
+  // Vast horizontal horizon with calm sky/water split
+  const horizonScene = classifyVisualFeatures({
+    ...sharedColorBase,
+    centerEdgeDensity: 0.14,
+    peripheryEdgeDensity: 0.14,
+    verticalEdgeRatio: 0.09,
+    horizontalEdgeRatio: 0.34,
+    topLuminance: 0.56,
+    bottomLuminance: 0.18,
+    hueEntropy: 0.2,
+  });
+
+  assert.notEqual(
+    portraitScene.title,
+    cathedralScene.title,
+    'Portrait vs tall architecture sharing a warm tint should produce distinct scores'
+  );
+  assert.notEqual(
+    cathedralScene.genre,
+    horizonScene.genre,
+    'Vertical architecture vs open horizontal horizon sharing a warm tint should classify into distinct musical idioms'
+  );
+  assert.notEqual(
+    portraitScene.patches.lead,
+    horizonScene.patches.lead,
+    'Distinct subjects with similar color palette should select tailored lead instruments'
+  );
+});
+

@@ -193,9 +193,12 @@ export function MediaStudioPanel({
                     {media.fileName}
                   </span>
                   {detectedStyle && (
-                    <span className="px-2 py-0.5 rounded bg-[var(--tw-accent-soft)] text-[var(--tw-accent)] font-mono-tab text-[10px] font-semibold">
-                      {detectedStyle}
-                    </span>
+                    <>
+                      <span className="text-[var(--tw-muted)]" aria-hidden="true">·</span>
+                      <span className="font-mono-tab text-[11px] font-semibold text-[var(--tw-accent)]">
+                        {detectedStyle}
+                      </span>
+                    </>
                   )}
                   {media.videoMetadata && (
                     <span className="font-mono-tab text-[10px] text-[var(--tw-muted)]">
