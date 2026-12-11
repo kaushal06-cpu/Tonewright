@@ -76,6 +76,14 @@ export const KITS: Record<string, DrumKitDef> = {
     ohat: { hp: 6200, dec: 0.35, g: 0.16, shimmer: 0.2 },
     perc: { type: 'taiko', g: 0.76 },
   },
+  taiko: {
+    kick: { f0: 84, f1: 38, pd: 0.2, dec: 1.15, click: 0.08, lp: 420, g: 0.92 },
+    snare: { tone: 165, td: 0.18, nf: 1400, nq: 0.55, nd: 0.28, lp: 3800, mix: 0.42, g: 0.74 },
+    clap: { g: 0.52, f: 1300, dec: 0.22 },
+    hat: { type: 'shaker', hp: 5400, dec: 0.05, g: 0.2, shimmer: 0 },
+    ohat: { hp: 5800, dec: 0.3, g: 0.18, shimmer: 0.16 },
+    perc: { type: 'taiko', g: 0.84 },
+  },
 };
 
 function smoothBellPartials(ctx: BaseAudioContext, dst: AudioNode, t: number, dur: number, amt: number) {
@@ -280,7 +288,85 @@ function dPerc(ctx: BaseAudioContext, dst: AudioNode, t: number, v: number, k: D
   }
 }
 
-// Indian Percussion Kits (warm pitched strokes with clean zero-ramped decays)
+function damruStrike(
+  ctx: BaseAudioContext,
+  dst: AudioNode,
+  when: number,
+  fStart: number,
+  fMid: number,
+  fEnd: number,
+  dec: number,
+  gain: number
+) {
+  // Two-headed goatskin hourglass membrane resonance (pitch glides with wrist squeeze/release)
+  const o1 = ctx.createOscillator();
+  o1.type = 'triangle';
+  o1.frequency.setValueAtTime(fStart, when);
+  o1.frequency.exponentialRampToValueAtTime(fMid, when + 0.028);
+  o1.frequency.exponentialRampToValueAtTime(fEnd, when + Math.min(dec, 0.12));
+
+  const o2 = ctx.createOscillator();
+  o2.type = 'sine';
+  o2.frequency.setValueAtTime(fStart * 1.92, when);
+  o2.frequency.exponentialRampToValueAtTime(fEnd * 1.85, when + Math.min(dec, 0.09));
+
+  const bp = biq(ctx, 'peaking', fEnd * 1.1, 1.4);
+  bp.gain.value = 4.0;
+
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(gain, when + 0.0025);
+  g.gain.exponentialRampToValueAtTime(0.00015, when + dec);
+  g.gain.linearRampToValueAtTime(0, when + dec + 0.018);
+
+  o1.connect(gainNode(ctx, 0.74)).connect(bp);
+  o2.connect(gainNode(ctx, 0.28)).connect(bp);
+  bp.connect(g);
+  g.connect(dst);
+  o1.start(when);
+  o1.stop(when + dec + 0.03);
+  o2.start(when);
+  o2.stop(when + dec + 0.03);
+
+  // Crisp knotted cord / skin transient tap
+  const n = noiseSrc(ctx, when, 0.022, true);
+  const f = biq(ctx, 'bandpass', 2100, 1.3);
+  const ng = ctx.createGain();
+  ng.gain.setValueAtTime(0.0001, when);
+  ng.gain.linearRampToValueAtTime(gain * 0.42, when + 0.0018);
+  ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.014);
+  ng.gain.linearRampToValueAtTime(0, when + 0.018);
+  n.connect(f);
+  f.connect(ng);
+  ng.connect(dst);
+}
+
+function damruStroke(ctx: BaseAudioContext, dst: AudioNode, t: number, v: number, lane: DrumLaneId) {
+  if (lane === 'kick') {
+    // Deep squeezing Ge stroke (hourglass pitch dip & rebound)
+    damruStrike(ctx, dst, t, 310, 178, 228, 0.19, v * 0.68);
+  } else if (lane === 'snare') {
+    // Open resonant Dha stroke
+    damruStrike(ctx, dst, t, 380, 265, 290, 0.15, v * 0.62);
+  } else if (lane === 'clap') {
+    // Signature Damru twin-pellet double tap (~36ms between front and back head strikes)
+    damruStrike(ctx, dst, t, 430, 310, 345, 0.095, v * 0.52);
+    damruStrike(ctx, dst, t + 0.036, 470, 340, 375, 0.09, v * 0.44);
+  } else if (lane === 'hat') {
+    // Crisp knotted pellet tap
+    damruStrike(ctx, dst, t, 560, 410, 430, 0.055, v * 0.44);
+  } else if (lane === 'ohat') {
+    // Open woody ring
+    damruStrike(ctx, dst, t, 420, 355, 365, 0.22, v * 0.48);
+  } else {
+    // Rapid wrist-roll triple flutter
+    damruStrike(ctx, dst, t, 420, 315, 340, 0.075, v * 0.36);
+    damruStrike(ctx, dst, t + 0.034, 460, 345, 370, 0.075, v * 0.46);
+    damruStrike(ctx, dst, t + 0.068, 510, 385, 405, 0.095, v * 0.56);
+  }
+}
+
+// Indian Percussion Kits (authentic membrane + syahi harmonic overtones + skin snap)
 function indianStroke(
   ctx: BaseAudioContext,
   dst: AudioNode,
@@ -289,20 +375,53 @@ function indianStroke(
   kitName: string,
   lane: DrumLaneId
 ) {
-  const mkTone = (f1: number, f0: number, dec: number, gain: number) => {
+  if (kitName === 'damru') {
+    damruStroke(ctx, dst, t, v, lane);
+    return;
+  }
+
+  const mkMembrane = (f1: number, f0: number, dec: number, gain: number, syahiRatio = 2.0, snapHz = 1800) => {
     const o = ctx.createOscillator();
     o.type = 'sine';
     o.frequency.setValueAtTime(f1, t);
-    o.frequency.exponentialRampToValueAtTime(f0, t + 0.055);
+    o.frequency.exponentialRampToValueAtTime(f0, t + 0.048);
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(f1 * syahiRatio, t);
+    o2.frequency.exponentialRampToValueAtTime(f0 * syahiRatio, t + 0.048);
+
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.005);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dec);
+    g.gain.linearRampToValueAtTime(gain, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + dec);
     g.gain.linearRampToValueAtTime(0, t + dec + 0.02);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, t);
+    g2.gain.linearRampToValueAtTime(gain * 0.24, t + 0.003);
+    g2.gain.exponentialRampToValueAtTime(0.00015, t + dec * 0.68);
+    g2.gain.linearRampToValueAtTime(0, t + dec * 0.72);
+
     o.connect(g);
+    o2.connect(g2);
     g.connect(dst);
+    g2.connect(dst);
     o.start(t);
-    o.stop(t + dec + 0.04);
+    o.stop(t + dec + 0.03);
+    o2.start(t);
+    o2.stop(t + dec + 0.03);
+
+    const n = noiseSrc(ctx, t, 0.018, true);
+    const f = biq(ctx, 'bandpass', snapHz, 1.2);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.linearRampToValueAtTime(gain * 0.16, t + 0.002);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
+    ng.gain.linearRampToValueAtTime(0, t + 0.015);
+    n.connect(f);
+    f.connect(ng);
+    ng.connect(dst);
   };
 
   if (kitName === 'manjira' || kitName === 'khartal') {
@@ -310,24 +429,27 @@ function indianStroke(
     return;
   }
 
+  const isDeep = kitName === 'dhol' || kitName === 'pakhawaj';
+  const pitchMul = isDeep ? 0.78 : kitName === 'mridangam' ? 0.92 : 1;
+
   if (lane === 'kick') {
-    mkTone(140, 74, 0.34, v * 0.66);
+    mkMembrane(150 * pitchMul, 74 * pitchMul, isDeep ? 0.42 : 0.32, v * 0.64, 1.54, 950);
   } else if (lane === 'snare') {
-    mkTone(138, 80, 0.28, v * 0.5);
-    mkTone(336, 318, 0.22, v * 0.32);
+    mkMembrane(145 * pitchMul, 78 * pitchMul, 0.28, v * 0.48, 1.54, 1100);
+    mkMembrane(342 * pitchMul, 318 * pitchMul, 0.22, v * 0.32, 2.0, 2200);
   } else if (lane === 'clap') {
-    mkTone(318, 298, 0.26, v * 0.44);
+    mkMembrane(318 * pitchMul, 298 * pitchMul, 0.26, v * 0.44, 2.0, 2100);
   } else if (lane === 'hat') {
-    mkTone(530, 495, 0.09, v * 0.32);
+    mkMembrane(530 * pitchMul, 485 * pitchMul, 0.085, v * 0.32, 1.98, 2800);
   } else if (lane === 'ohat') {
-    mkTone(405, 390, 0.24, v * 0.36);
+    mkMembrane(405 * pitchMul, 390 * pitchMul, 0.25, v * 0.36, 2.0, 2400);
   } else {
     dPerc(ctx, dst, t, v * 0.6, { type: 'rim', g: 0.28 });
   }
 }
 
 const INDIAN_KIT_SET = new Set([
-  'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
+  'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
 ]);
 
 export function playDrumHit(

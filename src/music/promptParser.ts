@@ -2,6 +2,8 @@ import type {
   ChordQuality,
   CompositionSpec,
   CustomDrumPattern,
+  ExactChordBar,
+  ExactNoteEvent,
   GenreId,
   InstrumentLayerId,
   LeadPhraseNote,
@@ -26,6 +28,8 @@ import {
   makeRng,
   mod12,
   NOTE_NAMES,
+  parseChordSymbol,
+  parseNoteNameToMidi,
   SCALE_LABEL,
   SCALES,
 } from './theory';
@@ -68,6 +72,7 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
   ],
   cinematic: [
     [/cinematic|trailer|orchestral|film score|movie/, 5],
+    [/national anthem|state anthem|patriotic|ceremonial|jana gana mana|vande mataram/, 9.5],
     [/epic|heroic|triumph|battle|saga|adventure|fantasy|dragon/, 3],
     [/zimmer|soundtrack|score\b/, 4],
     [/dramatic|suspense|tension|medieval|war\b|legend/, 2],
@@ -101,7 +106,7 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
   ],
   pop: [
     [/\bpop\b|dance-?pop|k-?pop|kpop/, 5],
-    [/catchy|radio|sing-?along|anthem|feel-?good/, 3],
+    [/catchy|radio|sing-?along|pop anthem|feel-?good/, 3],
     [/upbeat|happy|bright|sunny|cheerful/, 1.2],
   ],
   chiptune: [
@@ -121,8 +126,9 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
   hindustani: [
     [/hindustani|north indian|indian classical|dhrupad|khayal|thumri|ghazal|bhajan|qawwali|jugalbandi/, 9],
     [/\braa?ga\b|\balap\b|\bgat\b|jhala|teental|teen ?taal|tintal|keherwa|dadra/, 6],
+    [/damru|damaru|dugdugi|shiva drum|tandav/, 5],
     [/tanpura|tambura|tamboura/, 4],
-    [/sitar|sarod|tabla|bansuri|shehnai|sarangi|santoor|santur|swarmandal|harmonium|pakhawaj|esraj|dilruba|dholak/, 3],
+    [/sitar|sarod|tabla|bansuri|shehnai|sarangi|santoor|santur|swarmandal|harmonium|pakhawaj|esraj|dilruba|dholak|\bdhol\b/, 3],
   ],
   carnatic: [
     [/carnatic|karnatic|south indian|thyagaraja|tyagaraja|kriti|varnam|bharatanatyam|tillana/, 9],
@@ -144,16 +150,19 @@ const RAGA_SCALES: [RegExp, ScaleId][] = [
 ];
 
 const KIT_WORDS: [RegExp, string][] = [
+  [/damru|damaru|dugdugi|shiva drum/, 'damru'],
+  [/\bdhol\b/, 'dhol'],
   [/tabla|\bbayan\b|\bdayan\b|teental|teen ?taal|tintal/, 'tabla'],
   [/pakhawaj|pakhavaj/, 'pakhawaj'],
   [/mridangam|mrudangam|mridanga/, 'mridangam'],
-  [/dholak|dholki|\bdhol\b/, 'dholak'],
+  [/dholak|dholki/, 'dholak'],
   [/ghatam|\bghada\b/, 'ghatam'],
   [/kanjira|ganjira/, 'kanjira'],
   [/manjira|manjeera|jhanj|finger cymbals/, 'manjira'],
   [/khartal|kartal|chimta/, 'khartal'],
+  [/taiko/, 'taiko'],
   [/brush(?:es)?|brush kit/, 'jazz'],
-  [/taiko|orchestral drums/, 'cinema'],
+  [/orchestral drums|timpani/, 'cinema'],
 ];
 
 const MOOD_WORDS: Record<string, RegExp> = {
@@ -437,11 +446,69 @@ export function fillPatches(spec: CompositionSpec, seed: string): CompositionSpe
   return spec;
 }
 
+function buildIndianAnthemScore(): {
+  melody: ExactNoteEvent[];
+  chords: ExactChordBar[];
+} {
+  // Official Jana Gana Mana contour in C Major (16 bars at 16 steps/bar, ~88 BPM ≈ 44–52s)
+  const seq: [string, number, number][] = [
+    // Bars 0-1: Jana Gana Mana Adhinayaka Jaya He
+    ['C4', 2, 0.82], ['D4', 2, 0.84], ['E4', 2, 0.88], ['E4', 2, 0.86],
+    ['E4', 2, 0.86], ['E4', 2, 0.86], ['E4', 2, 0.86], ['E4', 2, 0.85],
+    ['E4', 2, 0.86], ['D4', 2, 0.84], ['E4', 2, 0.88], ['F4', 6, 0.94],
+    // Bars 2-3: Bharata Bhagya Vidhata
+    ['E4', 2, 0.86], ['E4', 2, 0.84], ['E4', 2, 0.84], ['D4', 2, 0.82],
+    ['D4', 2, 0.82], ['D4', 2, 0.80], ['B3', 2, 0.80], ['D4', 2, 0.84], ['C4', 10, 0.94],
+    // Bars 4-5: Panjab Sindhu Gujarat Maratha
+    ['C4', 2, 0.82], ['G4', 2, 0.90], ['G4', 2, 0.88], ['G4', 2, 0.88],
+    ['G4', 2, 0.88], ['G4', 2, 0.88], ['G4', 2, 0.88], ['G4', 2, 0.86],
+    ['G4', 2, 0.88], ['F4', 2, 0.86], ['A4', 2, 0.92], ['G4', 6, 0.94],
+    // Bars 6-7: Dravid Utkal Banga
+    ['F4', 2, 0.86], ['F4', 2, 0.84], ['F4', 2, 0.84], ['F4', 2, 0.84],
+    ['F4', 2, 0.84], ['E4', 2, 0.82], ['D4', 2, 0.82], ['F4', 2, 0.86], ['E4', 10, 0.92],
+    // Bars 8-9: Vindhya Himachal Yamuna Ganga
+    ['E4', 2, 0.86], ['E4', 2, 0.84], ['E4', 2, 0.84], ['E4', 2, 0.84],
+    ['E4', 2, 0.84], ['E4', 2, 0.84], ['D4', 2, 0.82], ['G4', 2, 0.90],
+    ['G4', 2, 0.88], ['G4', 2, 0.88], ['F4', 2, 0.85], ['F4', 4, 0.88],
+    // Bars 10-11: Uchchhal Jaladhi Taranga
+    ['E4', 2, 0.86], ['E4', 2, 0.84], ['E4', 2, 0.84], ['D4', 2, 0.82],
+    ['D4', 2, 0.82], ['D4', 2, 0.80], ['B3', 2, 0.80], ['D4', 2, 0.84], ['C4', 10, 0.94],
+    // Bars 12-13: Tava Shubh Naame Jaage / Aashish Maage
+    ['C4', 2, 0.82], ['D4', 2, 0.84], ['E4', 2, 0.88], ['E4', 2, 0.86],
+    ['E4', 2, 0.86], ['E4', 2, 0.86], ['E4', 2, 0.85], ['D4', 2, 0.84],
+    ['E4', 2, 0.88], ['F4', 4, 0.92],
+    ['E4', 2, 0.86], ['F4', 2, 0.88], ['G4', 2, 0.92], ['G4', 2, 0.90],
+    ['G4', 2, 0.90], ['F4', 2, 0.86], ['E4', 2, 0.84], ['D4', 2, 0.82], ['F4', 2, 0.86], ['E4', 4, 0.90],
+    // Bars 14-15: Jaya He, Jaya He, Jaya Jaya Jaya He Finale
+    ['C5', 2, 0.92], ['C5', 4, 0.96], ['B4', 2, 0.88], ['B4', 4, 0.92],
+    ['A4', 2, 0.88], ['A4', 4, 0.92],
+    ['G4', 2, 0.86], ['A4', 2, 0.88],
+    ['C4', 1, 0.84], ['C4', 1, 0.84], ['D4', 1, 0.86], ['D4', 1, 0.86],
+    ['E4', 2, 0.90], ['D4', 2, 0.88], ['E4', 2, 0.92], ['F4', 6, 0.98],
+  ];
+  const melody: ExactNoteEvent[] = [];
+  let cursor = 0;
+  for (const [note, durSteps, vel] of seq) {
+    const midi = parseNoteNameToMidi(note, 4) ?? 60;
+    melody.push({ step: cursor, midi, durSteps: Math.max(1, durSteps - 0.15), vel });
+    cursor += durSteps;
+  }
+  const chordNames = ['C', 'F', 'G7', 'C', 'C', 'F', 'Dm', 'C', 'C', 'G', 'G7', 'C', 'C', 'F', 'G', 'C'];
+  const chords: ExactChordBar[] = chordNames.map((sym, bar) => {
+    const parsed = parseChordSymbol(sym)!;
+    return { bar, rootPc: parsed.rootPc, ints: parsed.ints, name: parsed.name };
+  });
+  return { melody, chords };
+}
+
 export function parsePrompt(text: string, opts: { salt?: string | number } = {}): CompositionSpec {
   const t = (text || '').toLowerCase();
   const rng = makeRng(`${t}|${opts.salt ?? 1}`, 'parse', 0);
   const moods = Object.keys(MOOD_WORDS).filter((k) => MOOD_WORDS[k].test(t));
   const has = (k: string) => moods.includes(k);
+
+  const isIndianNationalAnthem =
+    /indian national anthem|jana gana mana|national anthem of india/.test(t);
 
   const scores: Partial<Record<GenreId, number>> = {};
   for (const g of STYLE_ORDER) {
@@ -466,6 +533,7 @@ export function parsePrompt(text: string, opts: { salt?: string | number } = {})
                 : ['neosoul', 'lofi', 'house', 'synthwave'];
     genre = rng.pick(pool);
   }
+  if (isIndianNationalAnthem) genre = 'cinematic';
   const style = STYLES[genre];
 
   const keyInfo = parseKey(text || '');
@@ -501,7 +569,7 @@ export function parsePrompt(text: string, opts: { salt?: string | number } = {})
     }
   }
   if (keyInfo?.quality) scale = keyInfo.quality;
-  const keyPc = keyInfo ? keyInfo.pc : rng.pick([0, 2, 3, 5, 7, 9, 10, 4, 1, 8]);
+  let keyPc = keyInfo ? keyInfo.pc : rng.pick([0, 2, 3, 5, 7, 9, 10, 4, 1, 8]);
 
   const explicitBpm = extractExplicitBpm(text || '');
   let bpm: number;
@@ -539,7 +607,7 @@ export function parsePrompt(text: string, opts: { salt?: string | number } = {})
   const drumlessCue = /no drums|drumless|without drums|beatless|no beat|no percussion|solo piano/.test(t);
   let drums = !style.noDrums;
   if (drumlessCue) drums = false;
-  else if (style.noDrums && /\b(drums?|beat|percussion|rhythm|taiko|tabla|mridangam|brush(?:es)?)\b/.test(t) && !/no /.test(t)) {
+  else if (style.noDrums && /\b(drums?|beat|percussion|rhythm|taiko|tabla|damru|damaru|dhol|mridangam|brush(?:es)?)\b/.test(t) && !/no /.test(t)) {
     drums = true;
   }
 
@@ -580,6 +648,46 @@ export function parsePrompt(text: string, opts: { salt?: string | number } = {})
     }
   }
 
+  // Percussion-solo / Damru focus mode: mute unrelated Western synths/chords unless requested
+  const hasMelodicRequest =
+    Object.keys(patches).length > 0 ||
+    /\b(song|melody|chords?|raga|anthem|symphon|band|orchestra)\b/.test(t);
+  let customDrumPattern: CustomDrumPattern | undefined;
+  if (kit === 'damru') {
+    if (explicitBpm === null) bpm = /tandav|fast|intense|fury/.test(t) ? 116 : 104;
+    scale = 'bhairav';
+    texture = 'none';
+    customDrumPattern = {
+      kick: 'X..x..X..x..X.x.',
+      snare: '..x...o...x...o.',
+      clap: '.x..x..x..x..x..',
+      hat: 'xoxoxoxoxoxoxoxo',
+      ohat: '......o.......o.',
+      perc: '...x.x...x.x.x.x',
+    };
+    if (!hasMelodicRequest) {
+      explicitLayers.bass = false;
+      explicitLayers.chords = false;
+      explicitLayers.lead = false;
+      const isDevotional = /shiva|mahadev|bholenath|tandav|temple|mantra|chant|meditat|devotional/.test(t);
+      if (isDevotional) {
+        patches.pad = 'shrutibox';
+        patches.arp = 'tanpura';
+        explicitLayers.pad = true;
+        explicitLayers.arp = true;
+      } else {
+        explicitLayers.pad = false;
+        explicitLayers.arp = false;
+      }
+    }
+  } else if (kit && !hasMelodicRequest && /\bsolo\b|only\b/.test(t)) {
+    explicitLayers.bass = false;
+    explicitLayers.chords = false;
+    explicitLayers.pad = false;
+    explicitLayers.arp = false;
+    explicitLayers.lead = false;
+  }
+
   // Structural arc cues for local synthesis
   const sectionOverrides: Partial<Record<SectionType, SectionLayerOverride>> = {};
   if (/start(?:s|ing)?\s+(?:with\s+)?(?:quiet|soft|intimate|solo|sparse)|bloom(?:ing|s)?\s+into/.test(t)) {
@@ -603,35 +711,71 @@ export function parsePrompt(text: string, opts: { salt?: string | number } = {})
 
   const chordQuality: ChordQuality = style.ext >= 2 ? 'ninth' : style.ext === 1 ? 'seventh' : 'triad';
 
+  let exactMelody: ExactNoteEvent[] | undefined;
+  let exactChords: ExactChordBar[] | undefined;
+  let customSections: CompositionSpec['customSections'];
+
+  if (isIndianNationalAnthem) {
+    const anthem = buildIndianAnthemScore();
+    exactMelody = anthem.melody;
+    exactChords = anthem.chords;
+    keyPc = 0; // C major
+    scale = 'major';
+    if (explicitBpm === null) bpm = 88;
+    patches.lead = patches.lead || 'brass';
+    patches.chords = patches.chords || 'strings';
+    patches.pad = patches.pad || 'strings';
+    patches.arp = patches.arp || 'harp';
+    patches.bass = patches.bass || 'upright';
+    explicitLayers.lead = true;
+    explicitLayers.chords = true;
+    explicitLayers.pad = true;
+    explicitLayers.arp = false;
+    kit = 'cinema';
+    drums = true;
+    bars = 16;
+    texture = 'none';
+    customSections = [
+      { type: 'verse', bars: 8 },
+      { type: 'chorus', bars: 8 },
+    ];
+    sectionOverrides.verse = { drums: true, bass: true, chords: true, pad: true, arp: false, lead: true, intensity: 0.78 };
+    sectionOverrides.chorus = { drums: true, bass: true, chords: true, pad: true, arp: false, lead: true, intensity: 0.96 };
+  }
+
   const spec: CompositionSpec = {
     prompt: text || '',
-    title: makeTitle(text || '', genre, moods, rng),
+    title: isIndianNationalAnthem ? 'Jana Gana Mana' : kit === 'damru' ? 'Damru Tandav' : makeTitle(text || '', genre, moods, rng),
     notes: '',
     genre,
     bpm,
     keyPc,
     scale,
-    chordQuality,
+    chordQuality: isIndianNationalAnthem ? 'triad' : chordQuality,
     energy,
     complexity,
-    brightness: style.def.bright,
-    space: style.def.space,
-    echo: style.def.echo,
-    warmth: Math.min(0.45, style.def.warm),
+    brightness: isIndianNationalAnthem || kit === 'damru' ? 0.78 : style.def.bright,
+    space: isIndianNationalAnthem ? 0.42 : kit === 'damru' ? 0.3 : style.def.space,
+    echo: isIndianNationalAnthem || kit === 'damru' ? 0.08 : style.def.echo,
+    warmth: isIndianNationalAnthem || kit === 'damru' ? 0.12 : Math.min(0.32, style.def.warm),
     width: style.def.width,
-    swing: style.swing,
-    humanize: 0.35,
+    swing: isIndianNationalAnthem || kit === 'damru' ? 0 : style.swing,
+    humanize: isIndianNationalAnthem ? 0.16 : 0.35,
     texture,
     drums,
     bars,
     chordBars,
     progression: null,
     bridgeProgression: null,
+    customSections,
     patches,
     kit,
     moods,
     explicitLayers: Object.keys(explicitLayers).length ? explicitLayers : undefined,
     sectionOverrides: Object.keys(sectionOverrides).length ? sectionOverrides : undefined,
+    customDrumPattern,
+    exactMelody,
+    exactChords,
   };
   fillPatches(spec, String(hashStr(text || 'demo')));
   spec.notes = describeSpec(spec);
@@ -666,6 +810,10 @@ export function normalizeSpec(sp: Partial<CompositionSpec>, defaults?: Partial<C
     lyricConcept: sp.lyricConcept !== undefined ? String(sp.lyricConcept).slice(0, 1200) : undefined,
     genre,
     bpm: Math.round(clamp(Number(sp.bpm ?? d.bpm ?? st.bpm[0]) || 94, 45, 210)),
+    timeSignature:
+      sp.timeSignature === '3/4' || sp.timeSignature === '6/8' || sp.timeSignature === '4/4'
+        ? sp.timeSignature
+        : d.timeSignature,
     keyPc: mod12(Math.round(Number(sp.keyPc ?? d.keyPc ?? 0) || 0)),
     scale: (SCALES[sp.scale as ScaleId] ? sp.scale : d.scale && SCALES[d.scale] ? d.scale : 'minor') as ScaleId,
     chordQuality:
@@ -681,7 +829,7 @@ export function normalizeSpec(sp: Partial<CompositionSpec>, defaults?: Partial<C
     brightness: clamp(Number(sp.brightness ?? d.brightness ?? st.def.bright), 0.15, 1),
     space: clamp(Number(sp.space ?? d.space ?? st.def.space), 0, 1),
     echo: clamp(Number(sp.echo ?? d.echo ?? st.def.echo), 0, 1),
-    warmth: clamp(Number(sp.warmth ?? d.warmth ?? st.def.warm), 0, 0.55),
+    warmth: clamp(Number(sp.warmth ?? d.warmth ?? st.def.warm), 0, 0.4),
     width: clamp(Number(sp.width ?? d.width ?? st.def.width), 0, 1),
     swing: clamp(Number(sp.swing ?? d.swing ?? st.swing), 0, 1),
     humanize: clamp(Number(sp.humanize ?? d.humanize ?? 0.35), 0, 1),
@@ -701,6 +849,9 @@ export function normalizeSpec(sp: Partial<CompositionSpec>, defaults?: Partial<C
     explicitLayers: sp.explicitLayers,
     sectionOverrides: sp.sectionOverrides,
     sectionIndexOverrides: sp.sectionIndexOverrides,
+    exactMelody: Array.isArray(sp.exactMelody) && sp.exactMelody.length > 0 ? sp.exactMelody : undefined,
+    exactChords: Array.isArray(sp.exactChords) && sp.exactChords.length > 0 ? sp.exactChords : undefined,
+    exactBass: Array.isArray(sp.exactBass) && sp.exactBass.length > 0 ? sp.exactBass : undefined,
     leadPhrase: Array.isArray(sp.leadPhrase) ? sp.leadPhrase : undefined,
     verseLeadPhrase: Array.isArray(sp.verseLeadPhrase) ? sp.verseLeadPhrase : undefined,
     chorusLeadPhrase: Array.isArray(sp.chorusLeadPhrase) ? sp.chorusLeadPhrase : undefined,
@@ -738,6 +889,7 @@ export interface RawAIPlan {
   lyricConcept?: string;
   genre?: string;
   bpm?: number;
+  timeSignature?: string;
   key?: string;
   scale?: string;
   chordQuality?: string;
@@ -761,6 +913,8 @@ export interface RawAIPlan {
   arp?: string;
   lead?: string;
   customDrumPattern?: CustomDrumPattern;
+  exactMelody?: { step?: number; note?: string; midi?: number; durSteps?: number; vel?: number }[];
+  exactChords?: { bar?: number; chord?: string }[];
   leadPhrase?: LeadPhraseNote[];
   verseLeadPhrase?: LeadPhraseNote[];
   chorusLeadPhrase?: LeadPhraseNote[];
@@ -835,6 +989,44 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
   const chorusLeadPhrase = sanitizePhrase(ai.chorusLeadPhrase);
   const leadPhrase = sanitizePhrase(ai.leadPhrase) || chorusLeadPhrase || verseLeadPhrase;
 
+  const parsedExactMelody: ExactNoteEvent[] | undefined =
+    Array.isArray(ai.exactMelody) && ai.exactMelody.length >= 4
+      ? ai.exactMelody
+          .map((item): ExactNoteEvent | null => {
+            const midi =
+              typeof item?.midi === 'number' && Number.isFinite(item.midi)
+                ? clamp(Math.round(item.midi), 24, 108)
+                : typeof item?.note === 'string'
+                  ? parseNoteNameToMidi(item.note, 4)
+                  : null;
+            if (midi === null || typeof item?.step !== 'number' || !Number.isFinite(item.step)) return null;
+            return {
+              step: clamp(item.step, 0, 1024),
+              midi,
+              durSteps: clamp(Number(item.durSteps) || 2, 0.5, 32),
+              vel: clamp(Number(item.vel) || 0.84, 0.25, 1),
+            };
+          })
+          .filter((x): x is ExactNoteEvent => x !== null)
+      : baseSpec.exactMelody;
+
+  const parsedExactChords: ExactChordBar[] | undefined =
+    Array.isArray(ai.exactChords) && ai.exactChords.length >= 2
+      ? ai.exactChords
+          .map((item): ExactChordBar | null => {
+            if (typeof item?.bar !== 'number' || !Number.isFinite(item.bar) || typeof item?.chord !== 'string') return null;
+            const parsed = parseChordSymbol(item.chord);
+            if (!parsed) return null;
+            return {
+              bar: Math.max(0, Math.round(item.bar)),
+              rootPc: parsed.rootPc,
+              ints: parsed.ints,
+              name: parsed.name,
+            };
+          })
+          .filter((x): x is ExactChordBar => x !== null)
+      : baseSpec.exactChords;
+
   const mergedSectionOverrides: Partial<Record<SectionType, SectionLayerOverride>> = {
     ...(baseSpec.sectionOverrides || {}),
   };
@@ -853,7 +1045,7 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
     }
   }
 
-  // Enforce explicit user constraints over AI drift (explicit BPM, explicit Key, explicit drumless)
+  // Enforce explicit user constraints over AI drift (explicit BPM, explicit Key, explicit drumless, explicit kit)
   const finalDrums =
     baseSpec.explicitLayers?.drums === false
       ? false
@@ -871,6 +1063,10 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
     lyricConcept: ai.lyricConcept || undefined,
     genre: (STYLES[ai.genre as GenreId] ? ai.genre : baseSpec.genre) as GenreId,
     bpm: finalBpm,
+    timeSignature:
+      ai.timeSignature === '3/4' || ai.timeSignature === '6/8' || ai.timeSignature === '4/4'
+        ? ai.timeSignature
+        : baseSpec.timeSignature,
     keyPc: finalKeyPc,
     scale: normScale,
     chordQuality:
@@ -888,12 +1084,12 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
     brightness: pct(ai.brightness, baseSpec.brightness),
     space: pct(ai.space, baseSpec.space),
     echo: pct(ai.echo, baseSpec.echo),
-    warmth: Math.min(0.45, pct(ai.warmth, baseSpec.warmth)),
+    warmth: Math.min(0.32, pct(ai.warmth, baseSpec.warmth)),
     width: pct(ai.width, baseSpec.width),
     swing: pct(ai.swing, baseSpec.swing),
     texture: TEXTURES.includes(ai.texture as TextureId) ? (ai.texture as TextureId) : baseSpec.texture,
     drums: finalDrums,
-    kit: ai.kit && KIT_LABEL[ai.kit] ? ai.kit : baseSpec.kit,
+    kit: baseSpec.kit || (ai.kit && KIT_LABEL[ai.kit] ? ai.kit : ''),
     patches: {
       bass: ai.bass && PATCH_OPTIONS.bass.includes(ai.bass) ? ai.bass : baseSpec.patches.bass,
       chords: ai.chords && PATCH_OPTIONS.chords.includes(ai.chords) ? ai.chords : baseSpec.patches.chords,
@@ -902,13 +1098,15 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
       lead: ai.lead && PATCH_OPTIONS.lead.includes(ai.lead) ? ai.lead : baseSpec.patches.lead,
     },
     sectionOverrides: Object.keys(mergedSectionOverrides).length ? mergedSectionOverrides : undefined,
+    exactMelody: parsedExactMelody && parsedExactMelody.length > 0 ? parsedExactMelody : undefined,
+    exactChords: parsedExactChords && parsedExactChords.length > 0 ? parsedExactChords : undefined,
     leadPhrase,
     verseLeadPhrase,
     chorusLeadPhrase,
-    bassPattern16: cleanPat16(ai.bassPattern16),
+    bassPattern16: baseSpec.customDrumPattern ? undefined : cleanPat16(ai.bassPattern16),
     chordPattern16: cleanPat16(ai.chordPattern16),
     arpPattern16: cleanPat16(ai.arpPattern16),
-    customDrumPattern: customDrum,
+    customDrumPattern: baseSpec.customDrumPattern || customDrum,
   };
 
   return fillPatches(normalizeSpec(merged, baseSpec), `${baseSpec.prompt}|${merged.title}`);

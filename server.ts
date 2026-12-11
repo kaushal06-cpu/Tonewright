@@ -36,7 +36,7 @@ async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetr
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini request timeout')), 9500)
+        setTimeout(() => reject(new Error('Gemini request timeout')), 24000)
       );
       return await Promise.race([task(attempt), timeoutPromise]);
     } catch (err) {
@@ -66,8 +66,8 @@ const VALID_SCALES = [
 const VALID_TEXTURES = ['none', 'vinyl', 'rain', 'wind', 'ocean'];
 
 const VALID_KITS = [
-  '', 'lofi', 'dusty', 'electro', 'retro', '808', 'chip', 'jazz', 'cinema',
-  'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
+  '', 'lofi', 'dusty', 'electro', 'retro', '808', 'chip', 'jazz', 'cinema', 'taiko',
+  'damru', 'dhol', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal',
 ];
 
 const BASS_PATCHES = ['sub808', 'pluckbass', 'reese', 'upright', 'chipbass', 'acid', 'sinebass', 'piano', 'rudraveena', 'fretless'];
@@ -92,6 +92,26 @@ const PHRASE_ITEM_SCHEMA = {
   required: ['step', 'degreeOffset', 'durSteps', 'vel'],
 };
 
+const EXACT_NOTE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    step: { type: Type.INTEGER, description: '16th-note step from start of melody (0, 2, 4, ..., up to 255).' },
+    note: { type: Type.STRING, description: 'Exact scientific pitch such as C4, D4, E4, F#4, Bb3, A4, C5.' },
+    durSteps: { type: Type.INTEGER, description: 'Note duration in 16th-note steps (1 to 32).' },
+    vel: { type: Type.NUMBER, description: 'Velocity 0.4 to 1.0.' },
+  },
+  required: ['step', 'note', 'durSteps', 'vel'],
+};
+
+const EXACT_CHORD_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    bar: { type: Type.INTEGER, description: '0-indexed bar number (0, 1, 2, ...).' },
+    chord: { type: Type.STRING, description: 'Exact chord symbol like C, Dm, G7, F, Am, E7.' },
+  },
+  required: ['bar', 'chord'],
+};
+
 const COMPOSE_SCHEMA = {
   type: Type.OBJECT,
   properties: {
@@ -99,6 +119,7 @@ const COMPOSE_SCHEMA = {
     notes: { type: Type.STRING, description: '1-2 sentences of studio liner notes describing exact requested instruments, groove, harmony, and atmosphere.' },
     genre: { type: Type.STRING, description: `Exact genre ID from: ${VALID_GENRES.join(', ')}` },
     bpm: { type: Type.INTEGER, description: 'Tempo in beats per minute (48-195).' },
+    timeSignature: { type: Type.STRING, description: 'Meter feel: 4/4, 3/4, or 6/8.' },
     key: { type: Type.STRING, description: 'Root key name: C, C#, D, D#, E, F, F#, G, G#, A, A#, or B.' },
     scale: { type: Type.STRING, description: `Scale ID from: ${VALID_SCALES.join(', ')}` },
     chordQuality: { type: Type.STRING, description: 'Chord richness: triad, seventh, or ninth.' },
@@ -118,11 +139,11 @@ const COMPOSE_SCHEMA = {
     brightness: { type: Type.INTEGER, description: 'High-frequency brightness 25-92.' },
     space: { type: Type.INTEGER, description: 'Studio reverb space 0-100.' },
     echo: { type: Type.INTEGER, description: 'Stereo delay send 0-100.' },
-    warmth: { type: Type.INTEGER, description: 'Analog tape warmth 0-50 (keep <= 45 for crystal-clear mixes).' },
+    warmth: { type: Type.INTEGER, description: 'Analog tape warmth 0-35 (keep <= 30 for clean acoustic/orchestral clarity).' },
     width: { type: Type.INTEGER, description: 'Stereo chorus & spatial width 0-100.' },
     swing: { type: Type.INTEGER, description: 'Groove swing amount 0-100.' },
     texture: { type: Type.STRING, description: `Ambience bed from: ${VALID_TEXTURES.join(', ')}` },
-    drums: { type: Type.BOOLEAN, description: 'True unless prompt asks for drumless, beatless, or solo instrument.' },
+    drums: { type: Type.BOOLEAN, description: 'True unless prompt asks for drumless, beatless, or solo melodic instrument.' },
     kit: { type: Type.STRING, description: `Drum kit ID from: ${VALID_KITS.filter(Boolean).join(', ')}, or empty string for genre default.` },
     bass: { type: Type.STRING, description: `Bass patch ID from: ${BASS_PATCHES.join(', ')}` },
     chords: { type: Type.STRING, description: `Chords patch ID from: ${CHORDS_PATCHES.join(', ')}` },
@@ -140,6 +161,16 @@ const COMPOSE_SCHEMA = {
         ohat: { type: Type.STRING },
         perc: { type: Type.STRING },
       },
+    },
+    exactMelody: {
+      type: Type.ARRAY,
+      description: 'REQUIRED when user names a specific real song, national anthem, classical theme, film theme, folk tune, or specific notes. Provide accurate pitch-by-pitch notes across 4-16 bars (16 steps per bar). Empty array [] for freeform original style prompts.',
+      items: EXACT_NOTE_SCHEMA,
+    },
+    exactChords: {
+      type: Type.ARRAY,
+      description: 'Bar-by-bar chord symbols accompanying exactMelody (empty array [] if freeform).',
+      items: EXACT_CHORD_SCHEMA,
     },
     verseLeadPhrase: {
       type: Type.ARRAY,
@@ -238,21 +269,28 @@ async function startServer() {
         return;
       }
 
+      if (!process.env.GEMINI_API_KEY) {
+        res.json({ plan: null, fallback: true, warning: '' });
+        return;
+      }
+
       const ai = getAiClient();
       const systemInstruction = `You are the Master Music Producer & Orchestrator for Tonewright, an interactive multi-track Web Audio studio.
-Your highest priority is 100% PROMPT FIDELITY—every musical detail the user describes must be unmistakably audible in the arranged tracks.
+Your highest priority is 100% PROMPT FIDELITY—whatever song, theme, instrument, or atmosphere the user writes MUST be reproduced authentically and cleanly.
 
 Strict fidelity rules:
-1. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), time feel (swing, waltz/3-4 pulse, half-time, four-on-the-floor), drumless/solo requests ("no drums" -> drums: false, and disable drums in sectionOverrides), and ambient texture ("rain", "vinyl", "ocean", "wind", or "clean" -> "none").
-2. INSTRUMENTS MAPPED DIRECTLY: Every instrument mentioned in the prompt MUST be assigned to lead/chords/pad/arp/bass AND kept enabled via sectionOverrides so nothing is silently muted:
-   - Rhodes/Wurli -> chords: epiano; Acoustic/Felted Piano -> chords: piano (or lead: piano if solo piano); Nylon/Acoustic Guitar -> chords: nylon, arp: nylon
-   - Saxophone -> lead: sax; Brass/Horns/Trumpet -> lead: brass or chords: brass; Strings/Cello -> pad: strings, chords: strings
-   - Vocal hums -> lead: vocalhum, pad: choir; Flute/Bansuri -> lead: flute or bansuri; Kalimba/Harp -> arp: kalimba or harp
-   - Upright/Double bass -> bass: upright; Fretless -> bass: fretless; 808/Sub -> bass: sub808
-   - Indian classical -> hindustani (sitar/sarod/bansuri + tabla + tanpura arp) or carnatic (veena/violin + mridangam + tanpura arp), accurate raga scale (yaman/kalyani->lydian, bhairavi->phrygian, kafi->dorian, khamaj->mixolydian, bhairav/todi/purvi).
-3. STRUCTURAL DYNAMICS: If the prompt describes a dynamic journey (e.g., "starts with quiet solo piano, then drums and strings enter in the chorus"), encode that exact arc in \`sectionOverrides\`!
-4. CONTRASTING MELODIES: Write a spacious, lyrical \`verseLeadPhrase\` AND a distinct, uplifting \`chorusLeadPhrase\` (8-16 expressive notes across steps 0..31 with breathing rests, step/leap contour, and rhythmic variety—avoid robotic repeated identical steps unless arpeggiating).
-5. MIX CLARITY: Keep \`warmth\` between 10 and 40 (never harsh) and \`brightness\` between 58 and 86 so instruments sound clean, studio-balanced, and free of mud or distortion.
+1. RECOGNIZABLE / NAMED REAL SONGS, ANTHEMS, FOLK & CLASSICAL PIECES:
+   - Whenever the prompt names a real recognizable piece (e.g., "Indian national anthem" / "Jana Gana Mana", "Vande Mataram", "Fur Elise", "Ode to Joy", "Happy Birthday", a famous anthem, hymn, nursery rhyme, or theme), you MUST transcribe its authentic real-world melody into \`exactMelody\` (step, scientific note like "C4"/"F#4", durSteps, vel across 8-16 bars, 16 steps/bar) and authentic bar harmony into \`exactChords\`!
+   - Example for Indian National Anthem (Jana Gana Mana): key C, scale major, genre classical or cinematic, bpm ~88, lead: brass or strings or piano, chords: strings or piano, drums: subtle cinema orchestral roll (never a pop/EDM beat!), warmth <= 18, and write the exact melody notes starting C4 D4 E4 E4 E4 E4 E4 E4 E4 D4 E4 F4 ... E4 E4 E4 D4 D4 D4 B3 D4 C4 ... C4 G4 G4 G4 G4 G4 G4 G4 F4 G4 A4 ... etc.
+2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "damru", "damaru", "tabla solo", "solo piano", "flute"):
+   - If the user asks primarily for an instrument or drum like "damru" (Shiva hourglass drum), set \`kit: "damru"\`, \`drums: true\`, write an authentic rapid twisting pellet-rebound \`customDrumPattern\` (using kick=squeeze glide, snare=dha, clap=pellet double-tap, hat=pellet, perc=roll), and MUTE unrelated Western pop chords/bass/arp via \`sectionOverrides\` (set \`chords: false, bass: false, arp: false, lead: false\` across all sections unless requested; if devotional/Shiva context, allow subtle \`pad: "shrutibox"\`).
+   - Similarly handle \`dhol\`, \`tabla\`, \`mridangam\`, \`dholak\`, \`ghatam\`, \`kanjira\`, \`taiko\`, etc. faithfully!
+3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" -> drums: false across all sectionOverrides), and ambient texture ("rain", "vinyl", "ocean", "wind", or "clean" -> "none").
+4. INSTRUMENTS MAPPED DIRECTLY: Every instrument mentioned in the prompt MUST be assigned to lead/chords/pad/arp/bass AND kept enabled via sectionOverrides:
+   - Rhodes/Wurli -> chords: epiano; Piano -> chords: piano (or lead: piano); Nylon Guitar -> chords: nylon
+   - Sax -> lead: sax; Brass/Horns -> lead: brass; Strings/Cello -> pad: strings, chords: strings
+   - Indian classical -> hindustani (sitar/sarod/bansuri + tabla + tanpura arp) or carnatic (veena/violin + mridangam + tanpura arp), accurate raga scale.
+5. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 28—never muddy/distorted) and \`brightness\` between 60 and 86 so instruments sound crisp, pure, and acoustic.
 6. Song length target is ${bars} bars.`;
 
       const response = await withGeminiRetry((attempt) =>
@@ -301,6 +339,14 @@ Strict fidelity rules:
       const prompt = String(req.body?.prompt ?? '').trim();
       if (!prompt) {
         res.status(400).json({ error: 'Enter a short musical idea first.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        const clean = prompt.replace(/\.+$/, '');
+        res.json({
+          enhanced: `${clean}, arranged with expressive dynamic sections, crisp studio acoustic detail, balanced stereo reverb, and authentic groove.`,
+        });
         return;
       }
 

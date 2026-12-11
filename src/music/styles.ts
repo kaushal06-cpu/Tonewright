@@ -123,20 +123,26 @@ export const KIT_LABEL: Record<string, string> = {
   chip: '8-Bit',
   jazz: 'Jazz Brushes',
   cinema: 'Cinematic Taiko',
+  taiko: 'Taiko Ensemble',
   tabla: 'Tabla',
   pakhawaj: 'Pakhawaj',
   mridangam: 'Mridangam',
   dholak: 'Dholak',
+  dhol: 'Dhol',
+  damru: 'Damru (Shiva Drum)',
   ghatam: 'Ghatam',
   kanjira: 'Kanjira',
   manjira: 'Manjira',
   khartal: 'Khartal',
 };
 
-export const WESTERN_KITS = ['lofi', 'dusty', 'electro', 'retro', '808', 'chip', 'jazz', 'cinema'];
-export const INDIAN_KITS_LIST = ['tabla', 'pakhawaj', 'mridangam', 'dholak', 'ghatam', 'kanjira', 'manjira', 'khartal'];
+export const WESTERN_KITS = ['lofi', 'dusty', 'electro', 'retro', '808', 'chip', 'jazz', 'cinema', 'taiko'];
+export const INDIAN_KITS_LIST = ['damru', 'tabla', 'pakhawaj', 'mridangam', 'dholak', 'dhol', 'ghatam', 'kanjira', 'manjira', 'khartal'];
 
 export const KIT_LANES: Record<string, Record<DrumLaneId, string>> = {
+  damru: { kick: 'Ge (Squeeze)', snare: 'Dha', clap: 'Double', hat: 'Pellet', ohat: 'Ring', perc: 'Roll' },
+  dhol: { kick: 'Daga', snare: 'Tilli', clap: 'Dha', hat: 'Chap', ohat: 'Ring', perc: 'Roll' },
+  taiko: { kick: 'Odaiko', snare: 'Shime', clap: 'Rim', hat: 'Kachi', ohat: 'Splash', perc: 'Roll' },
   tabla: { kick: 'Ge', snare: 'Dha', clap: 'Dhin', hat: 'Na', ohat: 'Tin', perc: 'Ka' },
   pakhawaj: { kick: 'Ge', snare: 'Dha', clap: 'Dhin', hat: 'Na', ohat: 'Tin', perc: 'Ka' },
   mridangam: { kick: 'Thom', snare: 'Tha', clap: 'Din', hat: 'Ki', ohat: 'Nam', perc: 'Dheem' },

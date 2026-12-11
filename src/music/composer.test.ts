@@ -224,4 +224,30 @@ test('customSections, sectionIndexOverrides, diatonic chords, chord chart, trans
   assert.equal(shifted[0].n, Math.min(108, motif[0].n + 12));
 });
 
+test('generateSong renders exactMelody fidelity and suppresses pitch glides on piano/brass leads', () => {
+  const anthem = parsePrompt('indian national anthem');
+  const song = generateSong(anthem, 'anthem-seed');
+
+  assert.equal(song.bars, 16);
+  assert.ok(song.tracks.lead.length >= 40);
+  // First 3 melody events match C4(60), D4(62), E4(64) with zero pitch wobble (`from === undefined`)
+  const sortedLeads = [...song.tracks.lead].sort((a, b) => a.t - b.t);
+  assert.deepEqual(
+    sortedLeads.slice(0, 3).map((e) => e.n),
+    [60, 62, 64]
+  );
+  assert.ok(
+    sortedLeads.every((e) => e.from === undefined),
+    'Brass/piano lead should never emit unstable pitch bends'
+  );
+
+  // Solo damru focuses audio cleanly on drums without unrelated Western bass/chords
+  const damru = parsePrompt('damru');
+  const damruSong = generateSong(damru, 'damru-seed');
+  assert.ok(damruSong.tracks.drums.length > 0, 'Damru should emit drum percussion events');
+  assert.equal(damruSong.tracks.bass.length, 0, 'Solo damru should mute unrelated bass');
+  assert.equal(damruSong.tracks.chords.length, 0, 'Solo damru should mute unrelated Western chords');
+});
+
+
 

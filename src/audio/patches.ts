@@ -198,7 +198,7 @@ function adsr(
   const safeA = Math.max(0.005, a);
   const safeDur = Math.max(dur, safeA + 0.015);
   const rel = t + safeDur;
-  const safeR = Math.max(0.025, r);
+  const safeR = Math.max(0.03, r);
   p.setValueAtTime(0.0001, t);
   p.linearRampToValueAtTime(Math.max(0.0002, peak), t + safeA);
   const dEnd = Math.min(t + safeA + d, rel);
@@ -207,10 +207,12 @@ function adsr(
   if (dEnd > t + safeA + 0.002) {
     p.exponentialRampToValueAtTime(Math.max(lvl, 0.0002), dEnd);
   }
-  p.setTargetAtTime(0.0001, rel, Math.max(0.012, safeR / 4));
-  const zeroAt = rel + safeR * 1.3;
+  p.setValueAtTime(Math.max(lvl, 0.0002), rel);
+  const tailEnd = rel + safeR * 0.92;
+  const zeroAt = rel + safeR * 1.15;
+  p.exponentialRampToValueAtTime(0.00015, tailEnd);
   p.linearRampToValueAtTime(0, zeroAt);
-  return zeroAt + 0.02;
+  return zeroAt + 0.025;
 }
 
 function vibrato(
@@ -294,15 +296,18 @@ export const PATCHES: Record<string, PatchFn> = {
       osc.frequency.exponentialRampToValueAtTime(f, t + 0.036);
     }
     const g = ctx.createGain();
+    const susTime = t + Math.min(0.24, len * 0.35);
+    const relStart = t + len * 0.78;
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.68, t + 0.011);
-    g.gain.exponentialRampToValueAtTime(v * 0.48, t + Math.min(0.24, len * 0.35));
-    g.gain.setTargetAtTime(0.0001, t + len * 0.74, len * 0.12);
-    g.gain.linearRampToValueAtTime(0, t + len + 0.22);
+    g.gain.linearRampToValueAtTime(v * 0.66, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(v * 0.45, susTime);
+    g.gain.setValueAtTime(v * 0.45, relStart);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len + 0.14);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.2);
     osc.connect(g);
     g.connect(dst);
     osc.start(t);
-    osc.stop(t + len + 0.25);
+    osc.stop(t + len + 0.24);
 
     // Subtle warm 2nd harmonic so sub-bass reads cleanly on smaller speakers without mud
     const o2 = makeOsc(ctx, 'triangle', f * 2, t, t + len * 0.55 + 0.12);
@@ -428,21 +433,96 @@ export const PATCHES: Record<string, PatchFn> = {
   },
 
   piano(ctx, dst, f, t, dur, v) {
-    // Felted studio grand: gentle hammer transient, warm fundamental, rich sympathetic bloom
-    const wave = getWarmWave(ctx, 'piano', f);
-    const g = ctx.createGain();
-    const stop = adsr(g, t, Math.max(dur, 0.2), 0.008, 1.35, 0.16, 0.44, v * 0.37);
-    const lp = biq(ctx, 'lowpass', 3200, 0.5);
-    lp.frequency.setValueAtTime(clamp(f * 5.8 + 900, 1100, 5200), t);
-    lp.frequency.setTargetAtTime(Math.max(f * 1.9, 380), t, 0.5);
-    [-2.4, 2.4].forEach((d) => {
-      const os = makeOsc(ctx, wave, f, t, stop, d);
-      os.connect(gainNode(ctx, 0.42)).connect(lp);
+    // Physical-modeled Acoustic Concert Grand Piano:
+    // Stretched inharmonic partials + register-dependent decay + unison string shimmer + hammer felt transient + soundboard resonance
+    const safeF = clamp(f, 27.5, 4200);
+    const registerNorm = clamp((Math.log2(safeF / 55)) / 6, 0, 1); // 0 = low bass strings, 1 = upper treble
+    const maxRing = lerpScalar(4.8, 1.45, registerNorm);
+    const noteDur = Math.max(0.14, dur);
+    const damperRel = t + noteDur;
+    const dampTime = lerpScalar(0.24, 0.12, registerNorm);
+    const stop = Math.min(t + maxRing + 0.35, damperRel + dampTime + 0.08);
+
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t);
+    out.gain.linearRampToValueAtTime(clamp(v * 0.46, 0.04, 0.55), t + 0.004);
+    // Natural piano string two-stage energy curve (fast initial strike drop -> warm singing body)
+    const afterStrike = t + Math.min(noteDur * 0.6, lerpScalar(0.32, 0.14, registerNorm));
+    out.gain.exponentialRampToValueAtTime(clamp(v * 0.31, 0.03, 0.4), afterStrike);
+    const heldDecay = t + Math.min(noteDur, maxRing);
+    if (heldDecay > afterStrike + 0.02) {
+      const heldRatio = clamp(Math.exp(-(heldDecay - afterStrike) / lerpScalar(3.4, 0.9, registerNorm)), 0.12, 0.95);
+      out.gain.exponentialRampToValueAtTime(Math.max(0.001, v * 0.31 * heldRatio), heldDecay);
+    }
+    // Damper felt drop upon key release
+    out.gain.setValueAtTime(Math.max(0.001, v * 0.26), damperRel);
+    out.gain.exponentialRampToValueAtTime(0.00015, damperRel + dampTime);
+    out.gain.linearRampToValueAtTime(0, stop - 0.01);
+
+    // Soundboard warmth peaking + velocity brightness lowpass
+    const bodyEQ = biq(ctx, 'peaking', 250, 0.75);
+    bodyEQ.gain.value = 2.4;
+    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (4.2 + v * 6.5) + 700, 950, 11000), 0.52);
+    toneLP.frequency.setValueAtTime(clamp(safeF * (5.2 + v * 7.2) + 850, 1100, 12500), t);
+    toneLP.frequency.exponentialRampToValueAtTime(clamp(safeF * 2.4 + 420, 480, 3800), Math.min(stop - 0.02, t + lerpScalar(1.4, 0.45, registerNorm)));
+
+    bodyEQ.connect(toneLP);
+    toneLP.connect(out);
+    out.connect(dst);
+
+    // Inharmonicity B (higher strings are stiffer -> brighter stretched overtones)
+    const B = 0.00012 + registerNorm * 0.00038;
+    const partials: [number, number, number][] = [
+      [1, 0.56, 1.0],
+      [2, lerpScalar(0.38, 0.24, registerNorm), 0.72],
+      [3, lerpScalar(0.22, 0.11, registerNorm) * (0.65 + v * 0.5), 0.46],
+      [4, lerpScalar(0.13, 0.05, registerNorm) * (0.5 + v * 0.65), 0.28],
+      [5, lerpScalar(0.07, 0.02, registerNorm) * v, 0.16],
+    ];
+
+    partials.forEach(([n, amp, decayFactor]) => {
+      const stretchedFreq = safeF * n * Math.sqrt(1 + B * n * n);
+      if (stretchedFreq > ctx.sampleRate * 0.42) return;
+      const pg = ctx.createGain();
+      const pDur = Math.min(stop - t - 0.02, Math.max(0.09, maxRing * decayFactor));
+      pg.gain.setValueAtTime(amp, t);
+      pg.gain.exponentialRampToValueAtTime(0.0002, t + pDur);
+      if (n === 1) {
+        // Real tri-string / bi-string unison warmth on fundamental
+        makeOsc(ctx, 'sine', stretchedFreq, t, stop, -1.3).connect(gainNode(ctx, 0.52)).connect(pg);
+        makeOsc(ctx, 'sine', stretchedFreq, t, stop, 1.3).connect(gainNode(ctx, 0.52)).connect(pg);
+      } else {
+        makeOsc(ctx, 'sine', stretchedFreq, t, stop).connect(pg);
+      }
+      pg.connect(bodyEQ);
     });
-    makeOsc(ctx, 'sine', f, t, stop).connect(gainNode(ctx, 0.34)).connect(lp);
-    lp.connect(g);
-    g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.036, 950);
+
+    // Felt hammer strike thump (tactile wood + felt Transient, zero harsh click)
+    const hammer = noiseSrc(ctx, t, 0.028, true);
+    const hbp = biq(ctx, 'bandpass', clamp(520 + safeF * 1.15 + v * 750, 480, 2600), 1.15);
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, t);
+    hg.gain.linearRampToValueAtTime(v * 0.095, t + 0.0025);
+    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
+    hg.gain.linearRampToValueAtTime(0, t + 0.022);
+    hammer.connect(hbp);
+    hbp.connect(hg);
+    hg.connect(out);
+
+    // Subtle wooden keybed knock
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(clamp(165 + safeF * 0.15, 130, 320), t);
+    thump.frequency.exponentialRampToValueAtTime(82, t + 0.018);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, t);
+    tg.gain.linearRampToValueAtTime(v * 0.055, t + 0.002);
+    tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.024);
+    tg.gain.linearRampToValueAtTime(0, t + 0.028);
+    thump.connect(tg);
+    tg.connect(dst);
+    thump.start(t);
+    thump.stop(t + 0.032);
   },
 
   epiano(ctx, dst, f, t, dur, v) {
@@ -1059,6 +1139,169 @@ export const PATCHES: Record<string, PatchFn> = {
     PATCHES.nylon(ctx, dst, f, t, dur, v * 0.88);
   },
 };
+
+function lerpScalar(a: number, b: number, t: number): number {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+export interface LiveVoiceHandle {
+  release: (sustainActive?: boolean) => void;
+}
+
+/**
+ * Starts a sustained acoustic or studio voice for live keyboard press-and-hold & sustain pedal.
+ * Returns a handle whose `.release(sustainActive)` naturally damps the voice upon key-up / pedal-up.
+ */
+export function startLivePatch(
+  patchName: string,
+  ctx: AudioContext,
+  dst: AudioNode,
+  freq: number,
+  v = 0.78
+): LiveVoiceHandle {
+  const t = ctx.currentTime + 0.004;
+  const safeF = clamp(freq, 27.5, 4200);
+  const registerNorm = clamp(Math.log2(safeF / 55) / 6, 0, 1);
+  const isPiano = patchName === 'piano';
+  const maxRing = isPiano ? lerpScalar(5.5, 1.8, registerNorm) : 4.2;
+
+  const masterEnv = ctx.createGain();
+  masterEnv.gain.setValueAtTime(0.0001, t);
+  const peakGain = isPiano ? clamp(v * 0.48, 0.05, 0.56) : clamp(v * 0.36, 0.05, 0.45);
+  masterEnv.gain.linearRampToValueAtTime(peakGain, t + (isPiano ? 0.004 : 0.015));
+
+  const oscs: OscillatorNode[] = [];
+  const registerStop = (o: OscillatorNode) => oscs.push(o);
+
+  if (isPiano) {
+    masterEnv.gain.exponentialRampToValueAtTime(peakGain * 0.68, t + lerpScalar(0.32, 0.14, registerNorm));
+    masterEnv.gain.exponentialRampToValueAtTime(Math.max(0.001, peakGain * 0.14), t + maxRing);
+
+    const bodyEQ = biq(ctx, 'peaking', 250, 0.75);
+    bodyEQ.gain.value = 2.4;
+    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (5.2 + v * 7.2) + 850, 1100, 12500), 0.52);
+    toneLP.frequency.exponentialRampToValueAtTime(clamp(safeF * 2.4 + 420, 480, 3800), t + lerpScalar(1.5, 0.45, registerNorm));
+    bodyEQ.connect(toneLP);
+    toneLP.connect(masterEnv);
+    masterEnv.connect(dst);
+
+    const B = 0.00012 + registerNorm * 0.00038;
+    const partials: [number, number, number][] = [
+      [1, 0.56, 1.0],
+      [2, lerpScalar(0.38, 0.24, registerNorm), 0.72],
+      [3, lerpScalar(0.22, 0.11, registerNorm) * (0.65 + v * 0.5), 0.46],
+      [4, lerpScalar(0.13, 0.05, registerNorm) * (0.5 + v * 0.65), 0.28],
+      [5, lerpScalar(0.07, 0.02, registerNorm) * v, 0.16],
+    ];
+    partials.forEach(([n, amp, decayFactor]) => {
+      const sf = safeF * n * Math.sqrt(1 + B * n * n);
+      if (sf > ctx.sampleRate * 0.42) return;
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(amp, t);
+      pg.gain.exponentialRampToValueAtTime(0.0002, t + Math.max(0.12, maxRing * decayFactor));
+      if (n === 1) {
+        [-1.3, 1.3].forEach((d) => {
+          const o = ctx.createOscillator();
+          o.type = 'sine';
+          o.frequency.setValueAtTime(sf, t);
+          o.detune.setValueAtTime(d, t);
+          o.connect(gainNode(ctx, 0.52)).connect(pg);
+          o.start(t);
+          registerStop(o);
+        });
+      } else {
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(sf, t);
+        o.connect(pg);
+        o.start(t);
+        registerStop(o);
+      }
+      pg.connect(bodyEQ);
+    });
+
+    // Felt hammer transient
+    const hammer = noiseSrc(ctx, t, 0.028, true);
+    const hbp = biq(ctx, 'bandpass', clamp(520 + safeF * 1.15 + v * 750, 480, 2600), 1.15);
+    const hg = ctx.createGain();
+    hg.gain.setValueAtTime(0.0001, t);
+    hg.gain.linearRampToValueAtTime(v * 0.095, t + 0.0025);
+    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
+    hg.gain.linearRampToValueAtTime(0, t + 0.022);
+    hammer.connect(hbp);
+    hbp.connect(hg);
+    hg.connect(dst);
+  } else {
+    const waveKind: WarmWaveKind =
+      patchName === 'organ' || patchName === 'harmonium'
+        ? 'organ'
+        : patchName === 'brass' || patchName === 'sax' || patchName === 'shehnai' || patchName === 'nadaswaram'
+          ? 'brass'
+          : patchName === 'veena' || patchName === 'sitar'
+            ? 'veena'
+            : patchName === 'santoor'
+              ? 'santoor'
+              : patchName === 'glasspad'
+                ? 'glass'
+                : 'warmSaw';
+    const wave = getWarmWave(ctx, waveKind, safeF);
+    const lp = biq(ctx, 'lowpass', patchName === 'epiano' ? 2400 : 3400, 0.55);
+    [-3, 3].forEach((d) => {
+      const o = ctx.createOscillator();
+      if (patchName === 'epiano' || patchName === 'flute' || patchName === 'bansuri') {
+        o.type = d < 0 ? 'sine' : 'triangle';
+      } else {
+        o.setPeriodicWave(wave);
+      }
+      o.frequency.setValueAtTime(safeF, t);
+      o.detune.setValueAtTime(d, t);
+      o.connect(gainNode(ctx, 0.45)).connect(lp);
+      o.start(t);
+      registerStop(o);
+    });
+    lp.connect(masterEnv);
+    masterEnv.connect(dst);
+  }
+
+  let released = false;
+  let safetyTimer: number | null = window.setTimeout(() => {
+    stopAll();
+  }, (maxRing + 0.8) * 1000);
+
+  const stopAll = () => {
+    if (safetyTimer !== null) {
+      window.clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    oscs.forEach((o) => {
+      try {
+        o.stop();
+        o.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+  };
+
+  return {
+    release(sustainActive = false) {
+      if (released || sustainActive) return;
+      released = true;
+      const now = ctx.currentTime;
+      const dampDur = isPiano ? lerpScalar(0.22, 0.11, registerNorm) : 0.22;
+      try {
+        masterEnv.gain.cancelScheduledValues(now);
+        const cur = Math.max(0.0002, masterEnv.gain.value);
+        masterEnv.gain.setValueAtTime(cur, now);
+        masterEnv.gain.exponentialRampToValueAtTime(0.00015, now + dampDur * 0.88);
+        masterEnv.gain.linearRampToValueAtTime(0, now + dampDur);
+      } catch {
+        // ignore
+      }
+      window.setTimeout(stopAll, dampDur * 1000 + 60);
+    },
+  };
+}
 
 export function playPatch(
   patchName: string,

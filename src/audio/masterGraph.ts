@@ -32,11 +32,11 @@ function makeStudioIR(ctx: BaseAudioContext, secs: number): AudioBuffer {
   return buf;
 }
 
-/** Gentle even-harmonic tape warmth curve (soft saturation, zero harsh clipping). */
+/** Subtle studio harmonic polish curve (clean linear core, zero harsh buzzing). */
 function makeGentleWarmthCurve(amount: number): Float32Array<ArrayBuffer> {
   const n = 1024;
   const c = new Float32Array(new ArrayBuffer(n * 4));
-  const drive = 1 + clamp(amount, 0, 0.55) * 0.55;
+  const drive = 1 + clamp(amount, 0, 0.35) * 0.28;
   for (let i = 0; i < n; i++) {
     const x = (i / (n - 1)) * 2 - 1;
     c[i] = Math.tanh(x * drive) / Math.tanh(drive);
@@ -47,6 +47,7 @@ function makeGentleWarmthCurve(amount: number): Float32Array<ArrayBuffer> {
 export interface MasterGraph {
   ctx: BaseAudioContext;
   tracks: Record<TrackId, GainNode>;
+  auditionBus: GainNode;
   panners: Record<TrackId, StereoPannerNode>;
   sendReverb: Record<TrackId, GainNode>;
   sendDelay: Record<TrackId, GainNode>;
@@ -68,16 +69,16 @@ export interface MasterGraph {
 
 export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): MasterGraph {
   // Master Bus Architecture (High-headroom, zero intermodulation buzz):
-  // Tracks -> Panners -> Dry/Duck Bus & Sends -> Sum Headroom Stage -> Tone Filter -> 3-Band EQ
-  // -> Gentle Bus Glue -> Soft Tape Warmth -> Smooth Peak Limiter -> Master Gain -> Analyser -> Out
+  // Tracks -> Track HPF -> Panners -> Dry/Duck Bus & Sends -> Sum Headroom Stage -> Tone Filter -> 3-Band EQ
+  // -> Gentle Bus Glue -> Clean Peak Safety Limiter -> Master Gain -> Analyser -> Out
 
   const dryBus = ctx.createGain();
   const duckBus = ctx.createGain();
   const sumBus = ctx.createGain();
-  sumBus.gain.value = 0.72; // Generous headroom before nonlinear stages
+  sumBus.gain.value = 0.56; // Generous studio headroom so multi-track arrangements never distort
 
-  const subCleanHP = biq(ctx, 'highpass', 28, 0.55); // Remove sub-sonic DC rumble eating limiter headroom
-  const toneLP = biq(ctx, 'lowpass', 15000, 0.55);
+  const subCleanHP = biq(ctx, 'highpass', 30, 0.55); // Remove sub-sonic DC rumble eating limiter headroom
+  const toneLP = biq(ctx, 'lowpass', 15500, 0.55);
 
   const eqBass = biq(ctx, 'lowshelf', 100);
   const eqMid = biq(ctx, 'peaking', 1100, 0.8);
@@ -85,24 +86,24 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
 
   // Musical glue compressor
   const glue = ctx.createDynamicsCompressor();
-  glue.threshold.value = -16;
+  glue.threshold.value = -14;
   glue.knee.value = 14;
-  glue.ratio.value = 2.0;
-  glue.attack.value = 0.022;
-  glue.release.value = 0.22;
+  glue.ratio.value = 1.8;
+  glue.attack.value = 0.024;
+  glue.release.value = 0.24;
 
-  // Gentle analog warmth (post-glue so peaks are already tamed)
+  // Ultra-clean gentle tape polish
   const shaper = ctx.createWaveShaper();
-  shaper.curve = makeGentleWarmthCurve(0.2);
+  shaper.curve = makeGentleWarmthCurve(0.12);
   shaper.oversample = '2x';
 
-  // Clean smooth peak safety limiter (attack >= 8ms prevents sub-cycle bass buzzing!)
+  // Clean transparent safety limiter (attack >= 10ms prevents low-frequency modulation buzz)
   const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -2.0;
+  limiter.threshold.value = -1.5;
   limiter.knee.value = 6;
-  limiter.ratio.value = 12;
-  limiter.attack.value = 0.008;
-  limiter.release.value = 0.16;
+  limiter.ratio.value = 10;
+  limiter.attack.value = 0.01;
+  limiter.release.value = 0.18;
 
   const masterGain = ctx.createGain();
   masterGain.gain.value = 0.86;
@@ -251,7 +252,15 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     g.gain.value = 0.72;
     const p = ctx.createStereoPanner();
     const targetDry = t === 'chords' || t === 'pad' ? duckBus : dryBus;
-    g.connect(p);
+
+    // Clean low-end clutter out of melodic/chord tracks so kick + bass sit cleanly without mud
+    if (t === 'chords' || t === 'pad' || t === 'arp' || t === 'lead') {
+      const hpf = biq(ctx, 'highpass', t === 'chords' || t === 'pad' ? 125 : 155, 0.55);
+      g.connect(hpf);
+      hpf.connect(p);
+    } else {
+      g.connect(p);
+    }
     p.connect(targetDry);
 
     const rs = ctx.createGain();
@@ -275,6 +284,15 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     sendDelay[t] = ds;
     sendChorus[t] = cs;
   }
+
+  // Dedicated Studio Keys & Chords audition bus (unaffected by track mutes/solos, clean studio room send)
+  const auditionBus = ctx.createGain();
+  auditionBus.gain.value = 0.92;
+  auditionBus.connect(dryBus);
+  const auditionRev = ctx.createGain();
+  auditionRev.gain.value = 0.22;
+  auditionBus.connect(auditionRev);
+  auditionRev.connect(revIn);
 
   // Gentle Ambience Texture Engine (smooth fade-in, zero clicks)
   const texGain = ctx.createGain();
@@ -373,8 +391,7 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     activeTexNode = src;
   };
 
-  let lastWarmth = 0.2;
-  let lastIrLen = 2.2;
+  let lastWarmth = 0.12;
 
   const update: MasterGraph['update'] = ({ spec, mix, master, texLevel, eq }) => {
     const now = ctx.currentTime;
@@ -383,32 +400,26 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     for (const t of TRACKS) {
       const m = mix[t] || { vol: 0.8, pan: 0, mute: false, solo: false };
       const audible = !m.mute && (!anySolo || m.solo);
-      const gainVal = audible ? clamp(m.vol, 0, 1) * 0.74 : 0;
+      const gainVal = audible ? clamp(m.vol, 0, 1) * 0.72 : 0;
       tracks[t].gain.setTargetAtTime(gainVal, now, 0.025);
       panners[t].pan.setTargetAtTime(clamp(m.pan || 0, -1, 1), now, 0.025);
     }
 
     masterGain.gain.setTargetAtTime(clamp(master, 0, 1) * 0.9, now, 0.025);
-    revOut.gain.setTargetAtTime(spec.space * 0.45, now, 0.04);
-    delOut.gain.setTargetAtTime(spec.echo * 0.36, now, 0.04);
-    chOut.gain.setTargetAtTime((spec.width ?? 0.6) * 0.38, now, 0.04);
+    revOut.gain.setTargetAtTime(spec.space * 0.42, now, 0.04);
+    delOut.gain.setTargetAtTime(spec.echo * 0.32, now, 0.04);
+    chOut.gain.setTargetAtTime((spec.width ?? 0.6) * 0.34, now, 0.04);
 
     const beatSec = 60 / Math.max(40, spec.bpm);
     delL.delayTime.setTargetAtTime(clamp(beatSec * 0.5, 0.08, 1.2), now, 0.08);
     delR.delayTime.setTargetAtTime(clamp(beatSec * 0.75, 0.12, 1.6), now, 0.08);
 
-    const lpHz = 3000 + Math.pow(spec.brightness, 1.35) * 14000;
+    const lpHz = 3600 + Math.pow(spec.brightness, 1.3) * 14000;
     toneLP.frequency.setTargetAtTime(lpHz, now, 0.05);
 
-    if (Math.abs(spec.warmth - lastWarmth) > 0.03) {
+    if (Math.abs(spec.warmth - lastWarmth) > 0.04) {
       lastWarmth = spec.warmth;
-      shaper.curve = makeGentleWarmthCurve(spec.warmth * 0.55);
-    }
-
-    const targetIr = STYLES[spec.genre]?.irLen || 2.2;
-    if (Math.abs(targetIr - lastIrLen) > 0.4 && ctx instanceof AudioContext) {
-      lastIrLen = targetIr;
-      convolver.buffer = makeStudioIR(ctx, targetIr);
+      shaper.curve = makeGentleWarmthCurve(spec.warmth * 0.42);
     }
 
     eqBass.gain.setTargetAtTime(clamp(eq.bass, -12, 12), now, 0.03);
@@ -421,16 +432,17 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   /** Smooth exponential sidechain ducking with zero step-discontinuity clicks. */
   const duckSidechain = (t: number, amount: number, bpm: number) => {
     if (amount <= 0.02) return;
-    const dur = Math.min(0.26, (60 / Math.max(40, bpm)) * 0.5);
-    const minVal = clamp(1 - amount * 0.62, 0.3, 1);
-    duckBus.gain.cancelScheduledValues(t);
-    duckBus.gain.setTargetAtTime(minVal, t, 0.012);
-    duckBus.gain.setTargetAtTime(1, t + 0.028, dur * 0.45);
+    const tSafe = Math.max(ctx.currentTime + 0.004, t);
+    const dur = Math.min(0.24, (60 / Math.max(40, bpm)) * 0.45);
+    const minVal = clamp(1 - amount * 0.56, 0.36, 1);
+    duckBus.gain.setTargetAtTime(minVal, tSafe, 0.015);
+    duckBus.gain.setTargetAtTime(1, tSafe + 0.032, dur * 0.45);
   };
 
   return {
     ctx,
     tracks,
+    auditionBus,
     panners,
     sendReverb,
     sendDelay,

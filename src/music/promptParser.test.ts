@@ -151,3 +151,33 @@ test('describeSpec and slug produce readable summaries and clean filenames', () 
   assert.ok(desc.includes('BPM'));
   assert.equal(slug('Velvet Horizon! #2'), 'velvet-horizon-2');
 });
+
+test('parsePrompt accurately scores indian national anthem in C major with official opening contour', () => {
+  const spec = parsePrompt('indian national anthem');
+  assert.equal(spec.title, 'Jana Gana Mana');
+  assert.equal(spec.genre, 'cinematic');
+  assert.equal(spec.keyPc, 0);
+  assert.equal(spec.scale, 'major');
+  assert.equal(spec.bpm, 88);
+  assert.equal(spec.texture, 'none');
+  assert.ok(spec.exactMelody && spec.exactMelody.length > 40);
+  // Opening notes: C4 (60), D4 (62), E4 (64)
+  assert.deepEqual(
+    spec.exactMelody.slice(0, 3).map((n) => n.midi),
+    [60, 62, 64]
+  );
+  assert.ok(spec.exactChords && spec.exactChords.length === 16);
+});
+
+test('parsePrompt activates focused damru percussion mode with custom twin-pellet rhythm', () => {
+  const spec = parsePrompt('damru');
+  assert.equal(spec.kit, 'damru');
+  assert.equal(spec.drums, true);
+  assert.equal(spec.scale, 'bhairav');
+  assert.equal(spec.texture, 'none');
+  assert.equal(spec.explicitLayers?.drums, true);
+  assert.equal(spec.explicitLayers?.bass, false);
+  assert.equal(spec.explicitLayers?.chords, false);
+  assert.ok(spec.customDrumPattern?.kick && spec.customDrumPattern?.perc);
+});
+

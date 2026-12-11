@@ -25,7 +25,7 @@ import {
 import { Engine, renderSongOffline, type StudioStateSnapshot } from './audio/engine';
 import { ArrangementPanel } from './components/ArrangementPanel';
 import { BeatLabPanel } from './components/BeatLabPanel';
-import { ComposerKeyboardPanel } from './components/ComposerKeyboardPanel';
+import { ComposerKeyboardPanel, type RecordedTakeNote } from './components/ComposerKeyboardPanel';
 import { LibraryExportPanel } from './components/LibraryExportPanel';
 import { PianoRollPanel } from './components/PianoRollPanel';
 import { cloneSectionBlocks, SongSheetPanel } from './components/SongSheetPanel';
@@ -160,6 +160,8 @@ export default function App() {
   // UI Workspace State
   const [activeTab, setActiveTab] = useState<'arrangement' | 'pianoroll' | 'beatlab' | 'sheet'>('arrangement');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [pastedNotesText, setPastedNotesText] = useState('');
+  const [recordedTake, setRecordedTake] = useState<RecordedTakeNote[]>([]);
   const [pianoRollTrack, setPianoRollTrack] = useState<ManualNoteEdit['track']>('lead');
   const [metronomeOn, setMetronomeOn] = useState(false);
   const [vizMode, setVizMode] = useState<'spectrum' | 'wave'>('spectrum');
@@ -427,7 +429,9 @@ export default function App() {
 
       const freshSeed = newSeed();
       let nextSpec = parsePrompt(text, { salt: freshSeed });
-      nextSpec.bars = spec.bars;
+      if (!nextSpec.customSections?.length) {
+        nextSpec.bars = spec.bars;
+      }
       nextSpec.prompt = text;
 
       if (useGemini) {
@@ -1109,21 +1113,32 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         handlePlayPause();
-      } else if (e.key === 'r' || e.key === 'R') {
-        handleVariation();
-      } else if (e.key === 'l' || e.key === 'L') {
-        setLoop((prev) => !prev);
-      } else if (e.key === 't' || e.key === 'T') {
-        handleTapTempo();
-      } else if (e.key === 'm' || e.key === 'M') {
-        setMetronomeOn((prev) => !prev);
       } else if (e.key === 'k' || e.key === 'K') {
         setKeyboardOpen((prev) => !prev);
+      } else if (e.key === 'l' || e.key === 'L') {
+        setLoop((prev) => !prev);
+      } else if (!keyboardOpen && (e.key === 'r' || e.key === 'R')) {
+        handleVariation();
+      } else if (!keyboardOpen && (e.key === 't' || e.key === 'T')) {
+        handleTapTempo();
+      } else if (!keyboardOpen && (e.key === 'm' || e.key === 'M')) {
+        setMetronomeOn((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handlePlayPause, handleVariation, handleTapTempo, handleUndo, handleRedo]);
+  }, [handlePlayPause, handleVariation, handleTapTempo, handleUndo, handleRedo, keyboardOpen]);
+
+  const songActiveMidis = useMemo(() => {
+    if (!playing) return [];
+    const out: number[] = [];
+    for (const ev of song.tracks[pianoRollTrack]) {
+      if (ev.t <= curAbsStep && ev.t + ev.d > curAbsStep) {
+        out.push(ev.n);
+      }
+    }
+    return out;
+  }, [playing, song.tracks, pianoRollTrack, curAbsStep]);
 
   const promptWords = useMemo(() => (prompt.trim().match(/\S+/g) || []).length, [prompt]);
   const totalSec = songDurationSeconds(song.bars, spec.bpm);
@@ -1720,13 +1735,27 @@ export default function App() {
               playing={playing}
               getCurrentStep={() => Engine.getPosition(snapshotRef.current)}
               totalSteps={song.T}
+              songActiveMidis={songActiveMidis}
+              pastedNotesText={pastedNotesText}
+              recordedTake={recordedTake}
+              onChangePastedNotesText={setPastedNotesText}
+              onChangeRecordedTake={setRecordedTake}
               onChangeTrack={setPianoRollTrack}
-              onAuditionNote={(track, midi, durSteps, vel) => {
-                const patch = spec.patches[track] || STYLES[spec.genre][track].patch[0];
+              onStartLiveNote={(keyId, patchName, midi, vel) =>
+                Engine.startLiveNote(keyId, snapshotRef.current, patchName, midi, vel)
+              }
+              onStopLiveNote={(keyId, sustainPedal) => Engine.stopLiveNote(keyId, sustainPedal)}
+              onReleaseSustain={() => Engine.releaseSustainedNotes()}
+              onAuditionNote={(trackOrPiano, midi, durSteps, vel) => {
+                const patch =
+                  trackOrPiano === 'piano'
+                    ? 'piano'
+                    : spec.patches[trackOrPiano] || STYLES[spec.genre][trackOrPiano].patch[0];
                 Engine.previewNote(snapshotRef.current, patch, midi, durSteps, vel);
               }}
-              onAuditionChord={(midis, durSteps, vel) => {
-                const patch = spec.patches.chords || STYLES[spec.genre].chords.patch[0];
+              onAuditionChord={(patchOverride, midis, durSteps, vel) => {
+                const patch =
+                  patchOverride || spec.patches.chords || STYLES[spec.genre].chords.patch[0];
                 Engine.previewChord(snapshotRef.current, patch, midis, durSteps, vel);
               }}
               onRecordNotes={handleRecordNotes}

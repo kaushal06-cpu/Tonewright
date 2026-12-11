@@ -9,7 +9,7 @@ import { STYLES, TRACKS } from '../music/styles';
 import { clamp, mtof, swingWarp } from '../music/theory';
 import { playDrumHit, playFxEvent } from './drums';
 import { createMasterGraph, type MasterGraph } from './masterGraph';
-import { playPatch } from './patches';
+import { playPatch, startLivePatch, type LiveVoiceHandle } from './patches';
 
 export interface StudioStateSnapshot {
   spec: CompositionSpec;
@@ -38,6 +38,8 @@ class StudioAudioEngine {
   private startStep = 0;
   private snapshot: StudioStateSnapshot | null = null;
   private sessionBuses: Record<TrackId, GainNode> | null = null;
+  private liveVoices = new Map<string, LiveVoiceHandle>();
+  private sustainedVoices: LiveVoiceHandle[] = [];
 
   ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -194,25 +196,55 @@ class StudioAudioEngine {
     return clamp(pos, 0, snap.song.T);
   }
 
-  previewNote(snap: StudioStateSnapshot, patchName: string, midi: number, durSteps = 2, vel = 0.72) {
+  previewNote(snap: StudioStateSnapshot, patchName: string, midi: number, durSteps = 2, vel = 0.76) {
     const ctx = this.ensureContext();
     this.updateLive(snap);
     if (!this.graph) return;
-    const t = ctx.currentTime + 0.01;
-    const sec = (durSteps * 60) / (snap.spec.bpm * 4);
-    playPatch(patchName, ctx, this.graph.tracks.lead, mtof(midi), t, sec, clamp(vel, 0.15, 0.92));
+    const t = ctx.currentTime + 0.008;
+    const sec = Math.max(0.16, (durSteps * 60) / (snap.spec.bpm * 4));
+    playPatch(patchName, ctx, this.graph.auditionBus, mtof(midi), t, sec, clamp(vel, 0.15, 0.94));
   }
 
-  previewChord(snap: StudioStateSnapshot, patchName: string, midis: number[], durSteps = 4, vel = 0.65) {
+  previewChord(snap: StudioStateSnapshot, patchName: string, midis: number[], durSteps = 4, vel = 0.68) {
     const ctx = this.ensureContext();
     this.updateLive(snap);
     if (!this.graph || !midis.length) return;
-    const baseT = ctx.currentTime + 0.01;
-    const sec = (durSteps * 60) / (snap.spec.bpm * 4);
-    const scaleVel = clamp(vel / Math.sqrt(Math.max(1, midis.length * 0.65)), 0.16, 0.78);
+    const baseT = ctx.currentTime + 0.008;
+    const sec = Math.max(0.28, (durSteps * 60) / (snap.spec.bpm * 4));
+    const scaleVel = clamp(vel / Math.sqrt(Math.max(1, midis.length * 0.65)), 0.18, 0.8);
     midis.forEach((m, i) => {
-      playPatch(patchName, ctx, this.graph!.tracks.chords, mtof(m), baseT + i * 0.012, sec, scaleVel);
+      playPatch(patchName, ctx, this.graph!.auditionBus, mtof(m), baseT + i * 0.012, sec, scaleVel);
     });
+  }
+
+  startLiveNote(keyId: string, snap: StudioStateSnapshot, patchName: string, midi: number, vel = 0.78) {
+    const ctx = this.ensureContext();
+    this.updateLive(snap);
+    if (!this.graph) return;
+    const prev = this.liveVoices.get(keyId);
+    if (prev) {
+      prev.release(false);
+      this.liveVoices.delete(keyId);
+    }
+    const handle = startLivePatch(patchName, ctx, this.graph.auditionBus, mtof(midi), clamp(vel, 0.15, 0.94));
+    this.liveVoices.set(keyId, handle);
+  }
+
+  stopLiveNote(keyId: string, sustainPedal = false) {
+    const handle = this.liveVoices.get(keyId);
+    if (!handle) return;
+    this.liveVoices.delete(keyId);
+    if (sustainPedal) {
+      this.sustainedVoices.push(handle);
+    } else {
+      handle.release(false);
+    }
+  }
+
+  releaseSustainedNotes() {
+    if (!this.sustainedVoices.length) return;
+    for (const h of this.sustainedVoices) h.release(false);
+    this.sustainedVoices = [];
   }
 
   private playMetronomeClick(time: number, isDownbeat: boolean) {
@@ -291,8 +323,8 @@ class StudioAudioEngine {
           if (ev.t < windowStart || ev.t >= windowEnd) continue;
           const warped = swingWarp(ev.t, spec.swing, swP);
           const dt = (warped - windowStart) * stepSec;
-          const jitter = track === 'drums' && ev.lane === 'kick' ? 0 : (Math.random() - 0.5) * human;
-          const tPlay = Math.max(now + 0.006, baseTime + dt + jitter);
+          const jitter = track === 'drums' && ev.lane === 'kick' ? 0 : Math.random() * human * 0.6;
+          const tPlay = Math.max(now + 0.008, baseTime + dt + jitter);
           const durSec = Math.max(0.04, ev.d * stepSec);
           const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.92);
 

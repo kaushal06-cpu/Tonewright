@@ -221,3 +221,59 @@ export function midiToName(midi: number): string {
   const oct = Math.floor(midi / 12) - 1;
   return `${NOTE_NAMES[pc]}${oct}`;
 }
+
+const LETTER_PC: Record<string, number> = {
+  C: 0,
+  D: 2,
+  E: 4,
+  F: 5,
+  G: 7,
+  A: 9,
+  B: 11,
+};
+
+/** Parse scientific pitch like "C4", "F#5", "Bb3", "Eb4" into MIDI (60 = C4). */
+export function parseNoteNameToMidi(raw: string, fallbackOctave = 4): number | null {
+  const s = (raw || '').trim();
+  const m = s.match(/^([A-Ga-g])([#♯b♭]?)(-?\d)?$/);
+  if (!m) return null;
+  const letter = m[1].toUpperCase();
+  let pc = LETTER_PC[letter];
+  if (pc === undefined) return null;
+  if (m[2] === '#' || m[2] === '♯') pc += 1;
+  else if (m[2] === 'b' || m[2] === '♭') pc -= 1;
+  const oct = m[3] !== undefined ? clamp(parseInt(m[3], 10), 1, 7) : fallbackOctave;
+  return clamp((oct + 1) * 12 + mod12(pc), 24, 108);
+}
+
+/** Parse chord symbol like "C", "Am", "Fmaj7", "G7", "Dm9", "Bdim" into rootPc + intervals. */
+export function parseChordSymbol(raw: string): { rootPc: number; ints: number[]; name: string } | null {
+  const s = (raw || '').trim();
+  const m = s.match(/^([A-Ga-g])([#♯b♭]?)(.*)$/);
+  if (!m) return null;
+  const letter = m[1].toUpperCase();
+  let pc = LETTER_PC[letter];
+  if (pc === undefined) return null;
+  if (m[2] === '#' || m[2] === '♯') pc += 1;
+  else if (m[2] === 'b' || m[2] === '♭') pc -= 1;
+  const rootPc = mod12(pc);
+  const q = (m[3] || '').trim().toLowerCase();
+
+  let ints: number[];
+  if (q.startsWith('dim7')) ints = [0, 3, 6, 9];
+  else if (q.startsWith('dim') || q.includes('m7b5')) ints = [0, 3, 6];
+  else if (q.startsWith('aug')) ints = [0, 4, 8];
+  else if (q.startsWith('sus2')) ints = [0, 2, 7];
+  else if (q.startsWith('sus4') || q.startsWith('sus')) ints = [0, 5, 7];
+  else if (q.startsWith('maj9')) ints = [0, 4, 7, 11, 14];
+  else if (q.startsWith('maj7')) ints = [0, 4, 7, 11];
+  else if (q.startsWith('m9') || q.startsWith('min9')) ints = [0, 3, 7, 10, 14];
+  else if (q.startsWith('m7') || q.startsWith('min7')) ints = [0, 3, 7, 10];
+  else if (q.startsWith('m') && !q.startsWith('maj')) ints = [0, 3, 7];
+  else if (q.startsWith('9')) ints = [0, 4, 7, 10, 14];
+  else if (q.startsWith('7')) ints = [0, 4, 7, 10];
+  else ints = [0, 4, 7];
+
+  return { rootPc, ints, name: s };
+}
+

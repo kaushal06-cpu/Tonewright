@@ -78,6 +78,21 @@ export interface SectionBlockSpec {
   bars: number;
 }
 
+export interface ExactNoteEvent {
+  step: number; // absolute 16th-note step from bar 0
+  midi: number; // exact MIDI pitch (e.g., 60 = C4)
+  durSteps: number; // duration in 16th-note steps
+  vel: number; // 0.1..1.0
+  track?: 'lead' | 'chords' | 'bass' | 'arp';
+}
+
+export interface ExactChordBar {
+  bar: number; // 0-indexed bar
+  rootPc: number; // 0..11
+  ints: number[]; // chord intervals from root
+  name: string;
+}
+
 export interface CompositionSpec {
   prompt: string;
   title: string;
@@ -88,6 +103,7 @@ export interface CompositionSpec {
   keyPc: number;
   scale: ScaleId;
   chordQuality: ChordQuality;
+  timeSignature?: '4/4' | '3/4' | '6/8';
   energy: number; // 0..1
   complexity: number; // 0..1
   brightness: number; // 0..1
@@ -114,6 +130,9 @@ export interface CompositionSpec {
   leadPhrase?: LeadPhraseNote[];
   verseLeadPhrase?: LeadPhraseNote[];
   chorusLeadPhrase?: LeadPhraseNote[];
+  exactMelody?: ExactNoteEvent[];
+  exactChords?: ExactChordBar[];
+  exactBass?: ExactNoteEvent[];
   bassPattern16?: string;
   chordPattern16?: string;
   arpPattern16?: string;
