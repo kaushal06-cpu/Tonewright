@@ -8,11 +8,11 @@ const rawIrCache = new Map<string, { left: Float32Array; right: Float32Array; le
 /** Silky 3D stereo studio room IR: distinct L/R early reflections + frequency-damped late hall tail. */
 function makeStudioIR(ctx: BaseAudioContext, secs: number): AudioBuffer {
   const sr = ctx.sampleRate;
-  const clampedSecs = Math.round(clamp(secs, 0.8, 4.5) * 100) / 100;
+  const clampedSecs = Math.round(clamp(secs, 0.45, 4.5) * 100) / 100;
   const cacheKey = `${sr}:${clampedSecs}`;
   let cached = rawIrCache.get(cacheKey);
   if (!cached) {
-    const len = Math.max(Math.round(sr * 0.6), Math.round(sr * clampedSecs));
+    const len = Math.max(Math.round(sr * 0.4), Math.round(sr * clampedSecs));
     const left = new Float32Array(len);
     const right = new Float32Array(len);
     const erTapsL = [0.013, 0.023, 0.037, 0.053];
@@ -181,7 +181,7 @@ export function createMasterGraph(
     const revHP = biq(ctx, 'highpass', 260, 0.55);
     const revLP = biq(ctx, 'lowpass', 4200, 0.48);
     const convolver = ctx.createConvolver();
-    convolver.buffer = makeStudioIR(ctx, withAnalyser ? 2.0 : 1.15);
+    convolver.buffer = makeStudioIR(ctx, withAnalyser ? 2.0 : 0.55);
     revOut = ctx.createGain();
     revOut.gain.value = 0.2;
     revIn.connect(revHP);

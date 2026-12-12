@@ -280,6 +280,10 @@ export default function App() {
     buffer: AudioBuffer;
     wavBytes?: Uint8Array;
   } | null>(null);
+  const renderInflightRef = useRef<{
+    snap: StudioStateSnapshot;
+    promise: Promise<{ snap: StudioStateSnapshot; buffer: AudioBuffer; wavBytes?: Uint8Array }>;
+  } | null>(null);
 
   // Keep audio engine live params, metronome, & section loop range synced
   useEffect(() => {
@@ -1690,7 +1694,7 @@ export default function App() {
     };
   }, [downloadMenuOpen]);
 
-  const getOrRenderMasterAudio = async (): Promise<{
+  const getOrRenderMasterAudio = useCallback(async (): Promise<{
     snap: StudioStateSnapshot;
     buffer: AudioBuffer;
     wavBytes?: Uint8Array;
@@ -1700,11 +1704,29 @@ export default function App() {
     if (cached && cached.snap === snap) {
       return cached;
     }
-    const buffer = await renderSongOffline(snap, {});
-    const entry = { snap, buffer };
-    renderedMasterCacheRef.current = entry;
-    return entry;
-  };
+    const inflight = renderInflightRef.current;
+    if (inflight && inflight.snap === snap) {
+      return inflight.promise;
+    }
+    const promise = renderSongOffline(snap, {})
+      .then((buffer) => {
+        const entry = { snap, buffer };
+        renderedMasterCacheRef.current = entry;
+        return entry;
+      })
+      .finally(() => {
+        if (renderInflightRef.current?.promise === promise) {
+          renderInflightRef.current = null;
+        }
+      });
+    renderInflightRef.current = { snap, promise };
+    return promise;
+  }, []);
+
+  useEffect(() => {
+    if (!downloadMenuOpen || exporting) return;
+    void getOrRenderMasterAudio().catch(() => {});
+  }, [downloadMenuOpen, exporting, getOrRenderMasterAudio]);
 
   const handleExportMedia = async (modeOverride?: DownloadMediaMode) => {
     const mode = modeOverride ?? downloadMode;
@@ -1735,12 +1757,13 @@ export default function App() {
           audioBuffer: entry.buffer,
           mode,
           spec,
+          isPlaying: Engine.playing,
           onProgress: (pct) => setExportProgressPct(pct),
         });
         const label = mode === 'spectrum' ? 'Spectrum' : 'Oscilloscope';
         downloadBytes(`${slug(spec.title)}-${mode}.${extension}`, bytes, mimeType);
         showToast(`Downloaded ${label} video (.${extension})`);
-        setExportHint(`Rendered HD stereo audio + ${label} visualizer video (.${extension}).`);
+        setExportHint(`Rendered stereo audio + ${label} visualizer video (.${extension}).`);
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Export failed';

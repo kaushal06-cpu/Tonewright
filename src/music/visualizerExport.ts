@@ -134,7 +134,7 @@ export interface VisualizerDrawCache {
   backdrop: HTMLCanvasElement;
   grad: CanvasGradient;
   endStr: string;
-  endW: number;
+  lastSecInt: number;
   lastSecText: string;
 }
 
@@ -158,60 +158,58 @@ function getOrBuildDrawCache(opts: {
 
   if (cache && cache.key === cacheKey) return cache;
 
+  const pad = 28;
+  const plotX = pad;
+  const plotY = 82;
+  const plotW = w - pad * 2;
+  const plotH = h - 138;
+  const progY = h - 34;
+
   const backdrop = document.createElement('canvas');
   backdrop.width = w;
   backdrop.height = h;
   const bctx = backdrop.getContext('2d', { alpha: false }) || backdrop.getContext('2d');
   if (bctx) {
-    // Solid studio background + single pre-rendered radial glow
     bctx.fillStyle = '#0b0e13';
     bctx.fillRect(0, 0, w, h);
 
-    const bgGlow = bctx.createRadialGradient(w * 0.5, h * 0.54, 20, w * 0.5, h * 0.54, w * 0.55);
+    const bgGlow = bctx.createRadialGradient(w * 0.5, h * 0.54, 16, w * 0.5, h * 0.54, w * 0.55);
     bgGlow.addColorStop(0, 'rgba(255, 179, 71, 0.08)');
     bgGlow.addColorStop(0.55, 'rgba(53, 201, 165, 0.04)');
     bgGlow.addColorStop(1, 'rgba(11, 14, 19, 0)');
     bctx.fillStyle = bgGlow;
     bctx.fillRect(0, 0, w, h);
 
-    // Outer frame
     bctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     bctx.lineWidth = 1.5;
-    bctx.strokeRect(16, 16, w - 32, h - 32);
+    bctx.strokeRect(12, 12, w - 24, h - 24);
 
-    // Title & meta text
     bctx.textBaseline = 'top';
     bctx.fillStyle = '#ece8df';
-    bctx.font = '700 22px "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif';
-    bctx.fillText(titleText, 36, 34);
+    bctx.font = '700 19px "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif';
+    bctx.fillText(titleText, pad, 26);
 
     bctx.fillStyle = '#9aa3b2';
-    bctx.font = '500 12px "JetBrains Mono", ui-monospace, monospace';
-    bctx.fillText(metaLine, 36, 64);
+    bctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+    bctx.fillText(metaLine, pad, 52);
 
-    // Right mode tag
     const badgeText = mode === 'spectrum' ? 'SPECTRUM' : 'OSCILLOSCOPE';
-    bctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
-    const bwTag = bctx.measureText(badgeText).width + 18;
+    bctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
+    const bwTag = bctx.measureText(badgeText).width + 16;
     bctx.fillStyle = 'rgba(255, 179, 71, 0.12)';
     bctx.strokeStyle = 'rgba(255, 179, 71, 0.45)';
     bctx.lineWidth = 1;
     bctx.beginPath();
     if (bctx.roundRect) {
-      bctx.roundRect(w - 36 - bwTag, 36, bwTag, 22, 5);
+      bctx.roundRect(w - pad - bwTag, 28, bwTag, 20, 4);
     } else {
-      bctx.rect(w - 36 - bwTag, 36, bwTag, 22);
+      bctx.rect(w - pad - bwTag, 28, bwTag, 20);
     }
     bctx.fill();
     bctx.stroke();
     bctx.fillStyle = '#ffb347';
-    bctx.fillText(badgeText, w - 36 - bwTag + 9, 42);
+    bctx.fillText(badgeText, w - pad - bwTag + 8, 33.5);
 
-    // Reference grid lines
-    const plotX = 36;
-    const plotY = 98;
-    const plotW = w - 72;
-    const plotH = h - 166;
     const midY = plotY + plotH * 0.5;
     bctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
     bctx.lineWidth = 1;
@@ -224,19 +222,15 @@ function getOrBuildDrawCache(opts: {
     bctx.lineTo(plotX + plotW, plotY + plotH * 0.75);
     bctx.stroke();
 
-    // Bottom duration label & rail
-    const progY = h - 44;
-    bctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+    bctx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
     bctx.textBaseline = 'middle';
     const endW = bctx.measureText(endStr).width;
     bctx.fillStyle = '#9aa3b2';
-    bctx.fillText(endStr, w - 36 - endW, progY);
+    bctx.fillText(endStr, w - pad - endW, progY);
     bctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    bctx.fillRect(90, progY - 2, w - 180, 4);
+    bctx.fillRect(74, progY - 2, w - 148, 3.5);
   }
 
-  const plotX = 36;
-  const plotW = w - 72;
   const grad = targetCtx.createLinearGradient(plotX, 0, plotX + plotW, 0);
   grad.addColorStop(0, '#ff7a59');
   grad.addColorStop(0.28, '#f2c14e');
@@ -244,17 +238,37 @@ function getOrBuildDrawCache(opts: {
   grad.addColorStop(0.8, '#8aa4ff');
   grad.addColorStop(1, '#ff6fa5');
 
-  targetCtx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
-  const endW = targetCtx.measureText(endStr).width;
+  targetCtx.font = '500 10.5px "JetBrains Mono", ui-monospace, monospace';
+  targetCtx.textBaseline = 'middle';
 
   return {
     key: cacheKey,
     backdrop,
     grad,
     endStr,
-    endW,
-    lastSecText: '',
+    lastSecInt: -1,
+    lastSecText: '0:00',
   };
+}
+
+/**
+ * Extracts a short mono audio window centered at `centerSample` into `outWindow`
+ * without allocating or scanning the entire song's samples upfront.
+ */
+function fillMonoWindow(
+  srcLeft: Float32Array,
+  srcRight: Float32Array,
+  centerSample: number,
+  outWindow: Float32Array
+): number {
+  const half = outWindow.length >> 1;
+  const start = Math.max(0, Math.min(srcLeft.length - outWindow.length, Math.floor(centerSample - half)));
+  const avail = Math.min(outWindow.length, srcLeft.length - start);
+  for (let i = 0; i < avail; i++) {
+    outWindow[i] = (srcLeft[start + i] + srcRight[start + i]) * 0.5;
+  }
+  for (let i = avail; i < outWindow.length; i++) outWindow[i] = 0;
+  return centerSample - start;
 }
 
 export function drawVisualizerVideoFrame(opts: {
@@ -262,7 +276,9 @@ export function drawVisualizerVideoFrame(opts: {
   width: number;
   height: number;
   mode: VisualizerVideoMode;
-  mono: Float32Array;
+  srcLeft: Float32Array;
+  srcRight: Float32Array;
+  monoScratch: Float32Array;
   sampleRate: number;
   timeSec: number;
   durationSec: number;
@@ -277,7 +293,9 @@ export function drawVisualizerVideoFrame(opts: {
     width: w,
     height: h,
     mode,
-    mono,
+    srcLeft,
+    srcRight,
+    monoScratch,
     sampleRate,
     timeSec,
     durationSec,
@@ -297,36 +315,38 @@ export function drawVisualizerVideoFrame(opts: {
     targetCtx: ctx,
   });
 
-  // Single hardware-accelerated blit of static backdrop, text, and grid lines
+  // Single GPU-accelerated blit of pre-rendered static backdrop, text, and grid lines
   ctx.drawImage(cache.backdrop, 0, 0);
 
-  const plotX = 36;
-  const plotY = 98;
-  const plotW = w - 72;
-  const plotH = h - 166;
+  const pad = 28;
+  const plotX = pad;
+  const plotY = 82;
+  const plotW = w - pad * 2;
+  const plotH = h - 138;
   const midY = plotY + plotH * 0.5;
   const centerSample = Math.floor(timeSec * sampleRate);
 
   if (mode === 'oscilloscope') {
-    const winLen = Math.min(2048, Math.max(512, Math.round(sampleRate * 0.032)));
-    let startIdx = clamp(centerSample - (winLen >> 1), 0, Math.max(0, mono.length - winLen));
+    const winLen = Math.min(monoScratch.length, Math.max(512, Math.round(sampleRate * 0.032)));
+    fillMonoWindow(srcLeft, srcRight, centerSample, monoScratch);
 
-    const searchMax = Math.min(mono.length - winLen - 1, startIdx + (winLen >> 2));
-    for (let i = startIdx + 1; i < searchMax; i++) {
-      if (mono[i - 1] <= 0 && mono[i] > 0) {
-        startIdx = i;
+    let trigStart = Math.max(0, (monoScratch.length >> 1) - (winLen >> 1));
+    const searchMax = Math.min(monoScratch.length - winLen - 1, trigStart + (winLen >> 2));
+    for (let i = trigStart + 1; i < searchMax; i++) {
+      if (monoScratch[i - 1] <= 0 && monoScratch[i] > 0) {
+        trigStart = i;
         break;
       }
     }
 
-    const pts = 220;
+    const pts = 180;
     const step = Math.max(1, Math.floor(winLen / pts));
     const ampScale = plotH * 0.44;
 
     ctx.beginPath();
     for (let p = 0; p < pts; p++) {
-      const idx = startIdx + p * step;
-      const sample = idx < mono.length ? mono[idx] : 0;
+      const idx = trigStart + p * step;
+      const sample = idx < monoScratch.length ? monoScratch[idx] : 0;
       const x = plotX + (p / (pts - 1)) * plotW;
       const y = midY - clamp(sample, -1, 1) * ampScale;
       if (p === 0) ctx.moveTo(x, y);
@@ -336,32 +356,31 @@ export function drawVisualizerVideoFrame(opts: {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = cache.grad;
-
-    // Fast two-pass neon glow (replaces slow CPU shadowBlur)
     ctx.globalAlpha = 0.22;
-    ctx.lineWidth = 7;
+    ctx.lineWidth = 6;
     ctx.stroke();
 
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.4;
     ctx.stroke();
   } else {
-    computeSpectrumBars(mono, sampleRate, centerSample, rawBars);
+    const localCenter = fillMonoWindow(srcLeft, srcRight, centerSample, monoScratch);
+    computeSpectrumBars(monoScratch, sampleRate, localCenter, rawBars);
     const n = rawBars.length;
-    const gap = 3.5;
-    const bw = Math.max(3, (plotW - gap * (n - 1)) / n);
-    const maxBarH = plotH - 16;
+    const gap = 2.5;
+    const bw = Math.max(2, (plotW - gap * (n - 1)) / n);
+    const maxBarH = plotH - 12;
 
     ctx.fillStyle = cache.grad;
     ctx.globalAlpha = 0.92;
     for (let i = 0; i < n; i++) {
       const target = rawBars[i];
-      const sm = target > smoothedBars[i] ? target : smoothedBars[i] * 0.8 + target * 0.2;
+      const sm = target > smoothedBars[i] ? target : smoothedBars[i] * 0.76 + target * 0.24;
       smoothedBars[i] = sm;
-      const pk = Math.max(sm, peaks[i] - 0.015);
+      const pk = Math.max(sm, peaks[i] - 0.018);
       peaks[i] = pk;
 
-      const bh = Math.max(3, sm * maxBarH);
+      const bh = Math.max(2.5, sm * maxBarH);
       const x = plotX + i * (bw + gap);
       ctx.fillRect(x, midY - bh * 0.5, bw, bh);
     }
@@ -369,28 +388,31 @@ export function drawVisualizerVideoFrame(opts: {
     ctx.globalAlpha = 0.78;
     for (let i = 0; i < n; i++) {
       const x = plotX + i * (bw + gap);
-      const ph = Math.max(3, peaks[i] * maxBarH);
-      ctx.fillRect(x, midY - ph * 0.5 - 3, bw, 2);
-      ctx.fillRect(x, midY + ph * 0.5 + 1, bw, 2);
+      const ph = Math.max(2.5, peaks[i] * maxBarH);
+      ctx.fillRect(x, midY - ph * 0.5 - 2.5, bw, 1.8);
+      ctx.fillRect(x, midY + ph * 0.5 + 0.7, bw, 1.8);
     }
     ctx.globalAlpha = 1;
   }
 
-  // Dynamic timeline progress & current clock
-  const progY = h - 44;
+  // Dynamic timeline progress & clock
+  const progY = h - 34;
+  const secInt = Math.max(0, Math.floor(timeSec));
+  if (secInt !== cache.lastSecInt) {
+    cache.lastSecInt = secInt;
+    cache.lastSecText = fmtClock(secInt);
+  }
   const pct = clamp(timeSec / Math.max(0.01, durationSec), 0, 1);
-  ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
   ctx.fillStyle = '#ece8df';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(fmtClock(timeSec), 36, progY);
+  ctx.fillText(cache.lastSecText, pad, progY);
 
   ctx.fillStyle = '#ffb347';
-  ctx.fillRect(90, progY - 2, (w - 180) * pct, 4);
+  ctx.fillRect(74, progY - 2, (w - 148) * pct, 3.5);
 
   return cache;
 }
 
-// ---------- Minimal Pure-TS WebM (EBML + VP8 + Opus) Muxer ----------
+// ---------- Minimal Pure-TS WebM (EBML + VP8/VP9 + Opus) Muxer ----------
 
 function ebmlVintSize(size: number): Uint8Array {
   if (size < 0x7f) return new Uint8Array([0x80 | size]);
@@ -428,10 +450,11 @@ function ebmlFloat64Bytes(val: number): Uint8Array {
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {
   let len = 0;
-  for (const p of parts) len += p.length;
+  for (let i = 0; i < parts.length; i++) len += parts[i].length;
   const out = new Uint8Array(len);
   let pos = 0;
-  for (const p of parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
     out.set(p, pos);
     pos += p.length;
   }
@@ -439,30 +462,29 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
 }
 
 function ebmlEl(id: number[], payload: Uint8Array): Uint8Array {
-  const idBytes = new Uint8Array(id);
   const sz = ebmlVintSize(payload.length);
-  const out = new Uint8Array(idBytes.length + sz.length + payload.length);
-  out.set(idBytes, 0);
-  out.set(sz, idBytes.length);
-  out.set(payload, idBytes.length + sz.length);
+  const out = new Uint8Array(id.length + sz.length + payload.length);
+  for (let i = 0; i < id.length; i++) out[i] = id[i];
+  out.set(sz, id.length);
+  out.set(payload, id.length + sz.length);
   return out;
 }
 
+const textEnc = new TextEncoder();
 function ebmlStr(str: string): Uint8Array {
-  return new TextEncoder().encode(str);
+  return textEnc.encode(str);
 }
 
 export function buildStandardOpusHead(channels = 2, sampleRate = 48000): Uint8Array {
   const b = new Uint8Array(19);
-  const enc = new TextEncoder().encode('OpusHead');
-  b.set(enc, 0);
-  b[8] = 1; // version
+  b.set(textEnc.encode('OpusHead'), 0);
+  b[8] = 1;
   b[9] = channels;
   const dv = new DataView(b.buffer);
-  dv.setUint16(10, 312, true); // pre-skip
+  dv.setUint16(10, 312, true);
   dv.setUint32(12, sampleRate, true);
-  dv.setInt16(16, 0, true); // output gain
-  b[18] = 0; // mapping family 0
+  dv.setInt16(16, 0, true);
+  b[18] = 0;
   return b;
 }
 
@@ -474,8 +496,8 @@ export interface WebmEncodedPacket {
 }
 
 /**
- * Packages encoded VP8 video frames (track 1) and Opus audio frames (track 2)
- * into a clean, browser/VLC-playable WebM binary.
+ * Packages encoded VP8/VP9 video frames (track 1) and Opus audio frames (track 2)
+ * into a clean, browser/VLC-playable WebM binary in a single flat pass.
  */
 export function buildWebmFromPackets(opts: {
   width: number;
@@ -483,10 +505,20 @@ export function buildWebmFromPackets(opts: {
   sampleRate: number;
   channels: number;
   durationMs: number;
+  videoCodecId?: 'V_VP8' | 'V_VP9';
   opusCodecPrivate?: Uint8Array;
   packets: WebmEncodedPacket[];
 }): Uint8Array {
-  const { width, height, sampleRate, channels, durationMs, opusCodecPrivate, packets } = opts;
+  const {
+    width,
+    height,
+    sampleRate,
+    channels,
+    durationMs,
+    videoCodecId = 'V_VP8',
+    opusCodecPrivate,
+    packets,
+  } = opts;
 
   const ebmlHeader = ebmlEl(
     [0x1a, 0x45, 0xdf, 0xa3],
@@ -517,7 +549,7 @@ export function buildWebmFromPackets(opts: {
       ebmlEl([0xd7], ebmlUintBytes(1)),
       ebmlEl([0x73, 0xc5], ebmlUintBytes(1)),
       ebmlEl([0x83], ebmlUintBytes(1)),
-      ebmlEl([0x86], ebmlStr('V_VP8')),
+      ebmlEl([0x86], ebmlStr(videoCodecId)),
       ebmlEl(
         [0xe0],
         concatBytes([
@@ -553,21 +585,19 @@ export function buildWebmFromPackets(opts: {
     (a, b) => a.timestampMs - b.timestampMs || a.trackNumber - b.trackNumber
   );
 
-  const clusters: Uint8Array[] = [];
+  const segmentParts: Uint8Array[] = [segmentInfo, tracksEl];
   let clusterBlocks: Uint8Array[] = [];
   let clusterStartMs = sorted[0]?.timestampMs ?? 0;
 
   const flushCluster = () => {
     if (!clusterBlocks.length) return;
-    const payload = concatBytes([
-      ebmlEl([0xe7], ebmlUintBytes(clusterStartMs)),
-      ...clusterBlocks,
-    ]);
-    clusters.push(ebmlEl([0x1f, 0x43, 0xb6, 0x75], payload));
+    const payload = concatBytes([ebmlEl([0xe7], ebmlUintBytes(clusterStartMs)), ...clusterBlocks]);
+    segmentParts.push(ebmlEl([0x1f, 0x43, 0xb6, 0x75], payload));
     clusterBlocks = [];
   };
 
-  for (const pkt of sorted) {
+  for (let i = 0; i < sorted.length; i++) {
+    const pkt = sorted[i];
     const startNewCluster =
       clusterBlocks.length > 0 &&
       (pkt.timestampMs - clusterStartMs >= 4500 ||
@@ -588,71 +618,82 @@ export function buildWebmFromPackets(opts: {
   }
   flushCluster();
 
-  const segmentPayload = concatBytes([segmentInfo, tracksEl, ...clusters]);
-  const segmentEl = ebmlEl([0x18, 0x53, 0x80, 0x67], segmentPayload);
+  const segmentEl = ebmlEl([0x18, 0x53, 0x80, 0x67], concatBytes(segmentParts));
   return concatBytes([ebmlHeader, segmentEl]);
 }
 
-function resampleStereoForOpus(buffer: AudioBuffer, targetSr = 48000): { left: Float32Array; right: Float32Array } {
-  const srcSr = buffer.sampleRate;
-  const srcLeft = buffer.getChannelData(0);
-  const srcRight = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : srcLeft;
-
+function measureBufferPeakGain(srcLeft: Float32Array, srcRight: Float32Array): number {
   let peak = 0;
-  for (let i = 0; i < srcLeft.length; i++) {
+  // Stride by 2 samples on long tracks to measure peak 2x faster with negligible accuracy diff
+  for (let i = 0; i < srcLeft.length; i += 2) {
     const a = srcLeft[i] < 0 ? -srcLeft[i] : srcLeft[i];
     const b = srcRight[i] < 0 ? -srcRight[i] : srcRight[i];
     if (a > peak) peak = a;
     if (b > peak) peak = b;
   }
-  const gain = peak > 0.001 ? Math.min(4.0, 0.94 / peak) : 1;
-
-  if (srcSr === targetSr) {
-    const outL = new Float32Array(srcLeft.length);
-    const outR = new Float32Array(srcRight.length);
-    for (let i = 0; i < srcLeft.length; i++) {
-      outL[i] = clamp(srcLeft[i] * gain, -1, 1);
-      outR[i] = clamp(srcRight[i] * gain, -1, 1);
-    }
-    return { left: outL, right: outR };
-  }
-
-  const ratio = srcSr / targetSr;
-  const dstLen = Math.ceil(srcLeft.length / ratio);
-  const outL = new Float32Array(dstLen);
-  const outR = new Float32Array(dstLen);
-  const maxIdx = srcLeft.length - 1;
-  for (let i = 0; i < dstLen; i++) {
-    const pos = i * ratio;
-    const i0 = Math.min(maxIdx, Math.floor(pos));
-    const i1 = Math.min(maxIdx, i0 + 1);
-    const frac = pos - i0;
-    outL[i] = clamp((srcLeft[i0] * (1 - frac) + srcLeft[i1] * frac) * gain, -1, 1);
-    outR[i] = clamp((srcRight[i0] * (1 - frac) + srcRight[i1] * frac) * gain, -1, 1);
-  }
-  return { left: outL, right: outR };
+  return peak > 0.001 ? Math.min(4.0, 0.94 / peak) : 1;
 }
 
-function makeMonoSignal(buffer: AudioBuffer): Float32Array {
-  const l = buffer.getChannelData(0);
-  const r = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : l;
-  const mono = new Float32Array(l.length);
-  for (let i = 0; i < l.length; i++) mono[i] = (l[i] + r[i]) * 0.5;
-  return mono;
-}
+const yieldImmediate = (): Promise<void> => {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(null);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+};
 
-const yieldMacrotask = () => new Promise<void>((r) => setTimeout(r, 0));
-
-async function pickSupportedVideoConfig(width: number, height: number, fps: number): Promise<VideoEncoderConfig | null> {
-  const candidates: VideoEncoderConfig[] = [
-    { codec: 'vp8', width, height, bitrate: 1_400_000, framerate: fps, latencyMode: 'realtime' },
-    { codec: 'vp8', width, height, bitrate: 1_400_000, framerate: fps },
-    { codec: 'vp8', width, height, bitrate: 1_200_000 },
+async function pickSupportedVideoConfig(
+  width: number,
+  height: number,
+  fps: number
+): Promise<{ config: VideoEncoderConfig; webmCodecId: 'V_VP8' | 'V_VP9' } | null> {
+  const candidates: { config: VideoEncoderConfig; webmCodecId: 'V_VP8' | 'V_VP9' }[] = [
+    {
+      config: {
+        codec: 'vp8',
+        width,
+        height,
+        bitrate: 900_000,
+        framerate: fps,
+        latencyMode: 'realtime',
+        hardwareAcceleration: 'prefer-hardware',
+      },
+      webmCodecId: 'V_VP8',
+    },
+    {
+      config: {
+        codec: 'vp8',
+        width,
+        height,
+        bitrate: 900_000,
+        framerate: fps,
+        latencyMode: 'realtime',
+      },
+      webmCodecId: 'V_VP8',
+    },
+    {
+      config: { codec: 'vp8', width, height, bitrate: 900_000, framerate: fps },
+      webmCodecId: 'V_VP8',
+    },
+    {
+      config: {
+        codec: 'vp09.00.10.08',
+        width,
+        height,
+        bitrate: 900_000,
+        framerate: fps,
+        latencyMode: 'realtime',
+      },
+      webmCodecId: 'V_VP9',
+    },
   ];
-  for (const cfg of candidates) {
+  for (const item of candidates) {
     try {
-      const res = await VideoEncoder.isConfigSupported(cfg);
-      if (res.supported) return res.config || cfg;
+      const res = await VideoEncoder.isConfigSupported(item.config);
+      if (res.supported) return { config: res.config || item.config, webmCodecId: item.webmCodecId };
     } catch {
       // try next candidate
     }
@@ -680,20 +721,21 @@ async function renderVisualizerWebCodecs(opts: {
   audioBuffer: AudioBuffer;
   mode: VisualizerVideoMode;
   spec: CompositionSpec;
+  isPlaying?: boolean;
   onProgress?: (pct: number) => void;
 }): Promise<Uint8Array> {
-  const { audioBuffer, mode, spec, onProgress } = opts;
-  const width = 800;
-  const height = 450;
-  const fps = 20;
+  const { audioBuffer, mode, spec, isPlaying = false, onProgress } = opts;
+  const width = 640;
+  const height = 360;
+  const fps = 15;
   const opusSr = 48000;
 
-  const [videoConfig, audioConfig] = await Promise.all([
+  const [videoChoice, audioConfig] = await Promise.all([
     pickSupportedVideoConfig(width, height, fps),
     pickSupportedAudioConfig(opusSr),
   ]);
-  if (!videoConfig || !audioConfig) {
-    throw new Error('WebCodecs VP8/Opus unsupported in this browser.');
+  if (!videoChoice || !audioConfig) {
+    throw new Error('WebCodecs VP8/VP9/Opus unsupported in this browser.');
   }
 
   const canvas = document.createElement('canvas');
@@ -747,48 +789,69 @@ async function renderVisualizerWebCodecs(opts: {
     },
   });
 
-  videoEncoder.configure(videoConfig);
+  videoEncoder.configure(videoChoice.config);
   audioEncoder.configure(audioConfig);
 
-  // Encode & flush audio track first (fast ~30-60ms) with cooperative yields so live audio never stutters
-  const { left, right } = resampleStereoForOpus(audioBuffer, opusSr);
-  const audioChunkFrames = 960; // 20ms at 48kHz
-  let lastYield = performance.now();
-  for (let pos = 0; pos < left.length; pos += audioChunkFrames) {
+  const srcSr = audioBuffer.sampleRate;
+  const srcLeft = audioBuffer.getChannelData(0);
+  const srcRight = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : srcLeft;
+  const normGain = measureBufferPeakGain(srcLeft, srcRight);
+
+  // Stream stereo audio directly in 1-second (48,000-sample) chunks instead of 3,200 tiny chunks
+  const ratio = srcSr / opusSr;
+  const totalOutSamples = Math.ceil(srcLeft.length / ratio);
+  const maxSrcIdx = srcLeft.length - 1;
+  const chunkFrames = opusSr; // 1.0s
+  const planarScratch = new Float32Array(chunkFrames * 2);
+
+  for (let outPos = 0; outPos < totalOutSamples; outPos += chunkFrames) {
     if (encodeErr) throw encodeErr;
-    const count = Math.min(audioChunkFrames, left.length - pos);
-    const planar = new Float32Array(count * 2);
-    planar.set(left.subarray(pos, pos + count), 0);
-    planar.set(right.subarray(pos, pos + count), count);
+    const count = Math.min(chunkFrames, totalOutSamples - outPos);
+    const buf = count === chunkFrames ? planarScratch : new Float32Array(count * 2);
+    if (srcSr === opusSr) {
+      for (let i = 0; i < count; i++) {
+        const sIdx = outPos + i;
+        buf[i] = clamp(srcLeft[sIdx] * normGain, -1, 1);
+        buf[count + i] = clamp(srcRight[sIdx] * normGain, -1, 1);
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const pos = (outPos + i) * ratio;
+        const i0 = Math.min(maxSrcIdx, pos | 0);
+        const i1 = Math.min(maxSrcIdx, i0 + 1);
+        const frac = pos - i0;
+        buf[i] = clamp((srcLeft[i0] * (1 - frac) + srcLeft[i1] * frac) * normGain, -1, 1);
+        buf[count + i] = clamp((srcRight[i0] * (1 - frac) + srcRight[i1] * frac) * normGain, -1, 1);
+      }
+    }
     const audioData = new AudioData({
       format: 'f32-planar',
       sampleRate: opusSr,
       numberOfChannels: 2,
       numberOfFrames: count,
-      timestamp: Math.round((pos / opusSr) * 1_000_000),
-      data: planar,
+      timestamp: Math.round((outPos / opusSr) * 1_000_000),
+      data: buf,
     });
     audioEncoder.encode(audioData);
     audioData.close();
-    if (audioEncoder.encodeQueueSize > 24 || performance.now() - lastYield >= 14) {
-      await yieldMacrotask();
-      lastYield = performance.now();
-    }
   }
   await audioEncoder.flush();
   audioEncoder.close();
-  onProgress?.(16);
+  onProgress?.(12);
 
-  // Render & encode video frames faster than real-time
+  // Render & encode video frames at peak speed with MessageChannel yields (zero setTimeout 4ms clamp)
   const durationSec = audioBuffer.duration;
   const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
-  const mono = makeMonoSignal(audioBuffer);
+  const monoScratch = new Float32Array(2048);
   const peaks = new Float32Array(SPECTRUM_BARS);
   const smoothedBars = new Float32Array(SPECTRUM_BARS);
   const rawBars = new Float32Array(SPECTRUM_BARS);
   let drawCache: VisualizerDrawCache | undefined;
 
-  lastYield = performance.now();
+  const yieldIntervalMs = isPlaying ? 12 : 42;
+  const maxQueueDepth = isPlaying ? 10 : 32;
+  let lastYield = performance.now();
+
   for (let f = 0; f < totalFrames; f++) {
     if (encodeErr) throw encodeErr;
     const timeSec = f / fps;
@@ -797,8 +860,10 @@ async function renderVisualizerWebCodecs(opts: {
       width,
       height,
       mode,
-      mono,
-      sampleRate: audioBuffer.sampleRate,
+      srcLeft,
+      srcRight,
+      monoScratch,
+      sampleRate: srcSr,
       timeSec,
       durationSec,
       spec,
@@ -812,16 +877,15 @@ async function renderVisualizerWebCodecs(opts: {
       timestamp: Math.round((f / fps) * 1_000_000),
       duration: Math.round(1_000_000 / fps),
     });
-    videoEncoder.encode(frame, { keyFrame: f % (fps * 2) === 0 });
+    videoEncoder.encode(frame, { keyFrame: f % (fps * 3) === 0 });
     frame.close();
 
-    if (onProgress && f % 10 === 0) {
-      onProgress(clamp(16 + Math.round((f / totalFrames) * 80), 16, 96));
+    if (onProgress && (f & 7) === 0) {
+      onProgress(clamp(12 + Math.round((f / totalFrames) * 84), 12, 96));
     }
 
-    // Yield smoothly every ~14ms or if encoder queue builds so live playback stays glitch-free
-    if (videoEncoder.encodeQueueSize > 6 || performance.now() - lastYield >= 14) {
-      await yieldMacrotask();
+    if (videoEncoder.encodeQueueSize > maxQueueDepth || performance.now() - lastYield >= yieldIntervalMs) {
+      await yieldImmediate();
       lastYield = performance.now();
     }
   }
@@ -837,6 +901,7 @@ async function renderVisualizerWebCodecs(opts: {
     sampleRate: opusSr,
     channels: 2,
     durationMs: Math.round(durationSec * 1000),
+    videoCodecId: videoChoice.webmCodecId,
     opusCodecPrivate,
     packets,
   });
@@ -854,8 +919,8 @@ async function renderVisualizerMediaRecorderFallback(opts: {
     throw new Error('In-browser video export is unavailable in this browser.');
   }
   const { audioBuffer, mode, spec, onProgress } = opts;
-  const width = 800;
-  const height = 450;
+  const width = 640;
+  const height = 360;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -871,7 +936,7 @@ async function renderVisualizerMediaRecorderFallback(opts: {
   src.buffer = audioBuffer;
   src.connect(dest);
 
-  const canvasStream = canvas.captureStream(20);
+  const canvasStream = canvas.captureStream(15);
   const combined = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
   const chosenMime =
     ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) =>
@@ -880,7 +945,7 @@ async function renderVisualizerMediaRecorderFallback(opts: {
 
   const recorder = new MediaRecorder(combined, {
     mimeType: chosenMime,
-    videoBitsPerSecond: 1_400_000,
+    videoBitsPerSecond: 900_000,
     audioBitsPerSecond: 128_000,
   });
   const chunks: BlobPart[] = [];
@@ -888,7 +953,9 @@ async function renderVisualizerMediaRecorderFallback(opts: {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
 
-  const mono = makeMonoSignal(audioBuffer);
+  const srcLeft = audioBuffer.getChannelData(0);
+  const srcRight = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : srcLeft;
+  const monoScratch = new Float32Array(2048);
   const peaks = new Float32Array(SPECTRUM_BARS);
   const smoothedBars = new Float32Array(SPECTRUM_BARS);
   const rawBars = new Float32Array(SPECTRUM_BARS);
@@ -916,7 +983,9 @@ async function renderVisualizerMediaRecorderFallback(opts: {
       width,
       height,
       mode,
-      mono,
+      srcLeft,
+      srcRight,
+      monoScratch,
       sampleRate: audioBuffer.sampleRate,
       timeSec: t,
       durationSec,
@@ -961,6 +1030,7 @@ export async function exportVisualizerVideo(opts: {
   audioBuffer: AudioBuffer;
   mode: VisualizerVideoMode;
   spec: CompositionSpec;
+  isPlaying?: boolean;
   onProgress?: (pct: number) => void;
 }): Promise<{ bytes: Uint8Array; mimeType: string; extension: 'webm'; engine: 'webcodecs' | 'mediarecorder' }> {
   const canWebCodecs =

@@ -550,6 +550,18 @@ test('visualizerExport computes accurate FFT spectrum peaks and builds valid EBM
   assert.ok(ascii.includes('webm'), 'Expected DocType webm');
   assert.ok(ascii.includes('V_VP8'), 'Expected video track V_VP8');
   assert.ok(ascii.includes('A_OPUS'), 'Expected audio track A_OPUS');
+
+  const vp9Webm = buildWebmFromPackets({
+    width: 640,
+    height: 360,
+    sampleRate: 48000,
+    channels: 2,
+    durationMs: 1200,
+    videoCodecId: 'V_VP9',
+    packets: [{ trackNumber: 1, timestampMs: 0, isKey: true, data: new Uint8Array([0x01, 0x02]) }],
+  });
+  const vp9Ascii = Array.from(vp9Webm, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+  assert.ok(vp9Ascii.includes('V_VP9'), 'Expected video track V_VP9 when selected');
 });
 
 import { applyMixModeToSpec, mergeAISpec } from './promptParser';

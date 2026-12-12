@@ -7,9 +7,20 @@ import type {
 } from '../types/music';
 import { STYLES, TRACKS } from '../music/styles';
 import { clamp, mtof, swingWarp } from '../music/theory';
-import { playDrumHit, playFxEvent } from './drums';
+import { playCachedDrumBuffer, playDrumHit, playFxEvent, prewarmDrumBuffers } from './drums';
 import { createMasterGraph, MASTER_SEND_RATIOS, type MasterGraph } from './masterGraph';
 import { playPatch, startLivePatch, type LiveVoiceHandle } from './patches';
+
+const yieldOfflineTick = (): Promise<void> => {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(null);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+};
 
 export function midiToTunedFreq(midi: number, tuningCents = 0): number {
   const base = mtof(midi);
@@ -481,13 +492,15 @@ export async function renderSongOffline(
       spec.arrangementStyle === 'traditional_folk' ||
       spec.arrangementStyle === 'classical');
 
-  const needReverb = audibleTracks.some((t) => MASTER_SEND_RATIOS.rev[t] > 0) && spec.space > 0.001;
-  const needDelay = !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.del[t] > 0) && spec.echo > 0.001;
+  const needReverb =
+    audibleTracks.some((t) => MASTER_SEND_RATIOS.rev[t] > 0) &&
+    spec.space > (isPureAcoustic ? 0.08 : 0.03);
+  const needDelay = !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.del[t] > 0) && spec.echo > 0.01;
   const needChorus =
-    !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.ch[t] > 0) && (spec.width ?? 0.6) > 0.001;
+    !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.ch[t] > 0) && (spec.width ?? 0.6) > 0.01;
   const needTexture = (!opts.only || opts.only === 'texture') && spec.texture !== 'none' && tex > 0.001;
 
-  const tailSec = needReverb || needDelay ? 2.1 : 0.75;
+  const tailSec = needReverb || needDelay ? 1.5 : 0.65;
   const totalSec = song.T * stepSec + tailSec;
   const off = new OfflineAudioContext(2, Math.ceil(totalSec * sr), sr);
   const graph = createMasterGraph(off, false, {
@@ -514,6 +527,13 @@ export async function renderSongOffline(
   const tc = spec.tuningCents || 0;
   const panValues = [-0.45, -0.25, 0, 0.25, 0.45];
 
+  // Pre-render each unique (kit, lane) drum hit once to replace thousands of offline oscillators/filters
+  const drumBufs =
+    audibleTracks.includes('drums') && song.tracks.drums.length > 0
+      ? await prewarmDrumBuffers(off, song.tracks.drums, kit)
+      : new Map<string, AudioBuffer>();
+
+  let lastYield = performance.now();
   for (const track of audibleTracks) {
     const dst = graph.tracks[track];
     const events = song.tracks[track];
@@ -530,15 +550,24 @@ export async function renderSongOffline(
       });
     }
 
-    let evCounter = 0;
+    let evIdx = 0;
     for (const ev of events) {
       const tPlay = 0.02 + swingWarp(ev.t, spec.swing, swP) * stepSec;
       const durSec = Math.max(0.04, ev.d * stepSec);
       const vel = clamp(ev.v * song.fadeAt(ev.t), 0.12, 0.94);
 
       if (track === 'drums') {
-        playDrumHit(ev.kit || kit, ev.lane || 'kick', off, dst, tPlay, vel, ev.p);
-        if (ev.lane === 'kick' && style.sidechain > 0 && !(style.indian && !spec.mixModern)) {
+        const evKit = ev.kit || kit;
+        const evLane = ev.lane || 'kick';
+        const pKey = ev.p !== undefined ? ev.p.toFixed(1) : '';
+        const cachedBuf = drumBufs.get(`${sr}:${evKit}:${evLane}:${pKey}`);
+        if (cachedBuf) {
+          const jitter = 0.992 + ((evIdx * 7) % 13) * 0.0012;
+          playCachedDrumBuffer(off, dst, cachedBuf, tPlay, vel, jitter);
+        } else {
+          playDrumHit(evKit, evLane, off, dst, tPlay, vel, ev.p);
+        }
+        if (evLane === 'kick' && style.sidechain > 0 && !(style.indian && !spec.mixModern)) {
           graph.duckSidechain(tPlay, style.sidechain, spec.bpm);
         }
       } else if (track === 'fx') {
@@ -555,12 +584,15 @@ export async function renderSongOffline(
         });
       }
 
-      if (Engine.playing && (++evCounter % 180 === 0)) {
-        await new Promise<void>((r) => setTimeout(r, 0));
+      evIdx++;
+      if (Engine.playing && evIdx % 160 === 0 && performance.now() - lastYield >= 10) {
+        await yieldOfflineTick();
+        lastYield = performance.now();
       }
     }
     if (Engine.playing) {
-      await new Promise<void>((r) => setTimeout(r, 0));
+      await yieldOfflineTick();
+      lastYield = performance.now();
     }
   }
 

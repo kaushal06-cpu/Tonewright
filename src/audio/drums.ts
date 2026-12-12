@@ -920,6 +920,89 @@ export function playDrumHit(
   else dPerc(ctx, dst, t, v, kit.perc, p);
 }
 
+const rawDrumHitCache = new Map<string, { pcm: Float32Array; len: number; sr: number }>();
+
+function estimateDrumHitDuration(kitName: string, lane: DrumLaneId): number {
+  if (kitName === 'cinema' || kitName === 'taiko' || kitName === 'timpani' || kitName === 'gamelan') {
+    if (lane === 'kick' || lane === 'perc' || lane === 'ohat' || lane === 'clap') return 1.12;
+    return 0.48;
+  }
+  if (kitName === '808' && lane === 'kick') return 0.94;
+  if (lane === 'ohat') return 0.5;
+  if (lane === 'kick') return 0.54;
+  if (lane === 'snare' || lane === 'clap') return 0.44;
+  if (lane === 'perc') return 0.36;
+  return 0.25;
+}
+
+export async function prewarmDrumBuffers(
+  ctx: BaseAudioContext,
+  events: { kit?: string; lane?: DrumLaneId; p?: number }[],
+  defaultKit: string
+): Promise<Map<string, AudioBuffer>> {
+  const sr = ctx.sampleRate;
+  const out = new Map<string, AudioBuffer>();
+  if (typeof OfflineAudioContext === 'undefined' || !events.length) return out;
+
+  const unique = new Map<string, { kit: string; lane: DrumLaneId; p?: number }>();
+  for (const ev of events) {
+    const kit = ev.kit || defaultKit;
+    const lane: DrumLaneId = ev.lane || 'kick';
+    const pKey = ev.p !== undefined ? ev.p.toFixed(1) : '';
+    const key = `${sr}:${kit}:${lane}:${pKey}`;
+    if (!unique.has(key)) {
+      unique.set(key, { kit, lane, p: pKey ? Number(pKey) : undefined });
+    }
+  }
+
+  const pending = [...unique.entries()].filter(([key]) => !rawDrumHitCache.has(key));
+  if (pending.length > 0) {
+    await Promise.all(
+      pending.map(async ([key, spec]) => {
+        const dur = estimateDrumHitDuration(spec.kit, spec.lane);
+        const len = Math.max(1024, Math.ceil(dur * sr));
+        const off = new OfflineAudioContext(1, len, sr);
+        playDrumHit(spec.kit, spec.lane, off, off.destination, 0.002, 1.0, spec.p);
+        const rendered = await off.startRendering();
+        rawDrumHitCache.set(key, {
+          pcm: new Float32Array(rendered.getChannelData(0)),
+          len: rendered.length,
+          sr,
+        });
+      })
+    );
+  }
+
+  for (const [key] of unique) {
+    const cached = rawDrumHitCache.get(key);
+    if (!cached) continue;
+    const buf = ctx.createBuffer(1, cached.len, cached.sr);
+    buf.getChannelData(0).set(cached.pcm);
+    out.set(key, buf);
+  }
+  return out;
+}
+
+export function playCachedDrumBuffer(
+  ctx: BaseAudioContext,
+  dst: AudioNode,
+  buf: AudioBuffer,
+  t: number,
+  v: number,
+  rateJitter = 1
+) {
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  if (rateJitter !== 1) {
+    src.playbackRate.setValueAtTime(rateJitter, Math.max(0, t - 0.002));
+  }
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(v, Math.max(0, t - 0.002));
+  src.connect(g);
+  g.connect(dst);
+  src.start(Math.max(0, t - 0.002));
+}
+
 export function playFxEvent(
   kind: 'riser' | 'impact' | 'down' | 'crash' | 'swell',
   ctx: BaseAudioContext,
