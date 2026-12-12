@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  AudioLines,
   Bookmark,
+  ChevronDown,
   ClipboardPaste,
   Download,
   FileText,
   Library,
   Moon,
+  Music,
   Music2,
   Pause,
   Piano,
@@ -48,6 +52,10 @@ import {
   transposeManualNotes,
 } from './music/composer';
 import { buildMidi, decodeShareCode, encodeShareCode, encodeWav, makeZip } from './music/exportUtils';
+import {
+  exportVisualizerVideo,
+  type DownloadMediaMode,
+} from './music/visualizerExport';
 import {
   formatDecodedNotesSummary,
   prepareUploadedMedia,
@@ -222,10 +230,14 @@ export default function App() {
   const [library, setLibrary] = useState<LibraryEntry[]>(() => readLibrary());
   const [shareCodeInput, setShareCodeInput] = useState('');
   const [includeStems, setIncludeStems] = useState(false);
+  const [downloadMode, setDownloadMode] = useState<DownloadMediaMode>('audio');
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportProgressPct, setExportProgressPct] = useState(0);
   const [exportHint, setExportHint] = useState(
-    'Download a 44.1kHz stereo WAV mix, multi-track MIDI file, or full stems ZIP.'
+    'Download Only Audio (44.1kHz stereo WAV), With Spectrum video, With Oscilloscope video, or stems ZIP.'
   );
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
 
   const playheadRef = useRef(0);
   const tapTimesRef = useRef<number[]>([]);
@@ -263,6 +275,11 @@ export default function App() {
 
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
+  const renderedMasterCacheRef = useRef<{
+    snap: StudioStateSnapshot;
+    buffer: AudioBuffer;
+    wavBytes?: Uint8Array;
+  } | null>(null);
 
   // Keep audio engine live params, metronome, & section loop range synced
   useEffect(() => {
@@ -991,7 +1008,7 @@ export default function App() {
 
         if (useGemini) {
           const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 45000);
+          const timer = window.setTimeout(() => ctrl.abort(), 60000);
           try {
             const resp = await fetch('/api/compose-plan', {
               method: 'POST',
@@ -1047,6 +1064,18 @@ export default function App() {
                   mappedGenre = 'pop';
                 }
                 const genreChanged = mappedGenre !== nextSpec.genre;
+                const exp = nextSpec.explicitLayers;
+                const preservedPatches: typeof nextSpec.patches = {};
+                if (!genreChanged) {
+                  Object.assign(preservedPatches, nextSpec.patches);
+                } else if (exp) {
+                  for (const slot of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+                    if (exp[slot] === true && nextSpec.patches[slot]) {
+                      preservedPatches[slot] = nextSpec.patches[slot];
+                    }
+                  }
+                }
+                const preservedKit = !genreChanged || exp?.drums === true ? nextSpec.kit : '';
                 nextSpec = applyMixModeToSpec(
                   fillPatches(
                     normalizeSpec({
@@ -1054,8 +1083,8 @@ export default function App() {
                       title: cm.title || nextSpec.title,
                       genre: mappedGenre,
                       bpm: cm.bpm || nextSpec.bpm,
-                      patches: genreChanged ? {} : nextSpec.patches,
-                      kit: genreChanged ? '' : nextSpec.kit,
+                      patches: preservedPatches,
+                      kit: preservedKit,
                       arrangementStyle: 'modern_song',
                       matchedSong: {
                         title: cm.title,
@@ -1102,6 +1131,7 @@ export default function App() {
         setSelBeatSec(0);
 
         const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
+        setLoopSectionIdx((idx) => Math.min(idx, Math.max(0, built.sections.length - 1)));
         setPianoRollTrack(pickPrimaryEditableTrack(nextSpec, built));
         const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
         Engine.play(nextSnap, 0);
@@ -1245,8 +1275,8 @@ export default function App() {
     setSelBeatSec((s) => clamp(s, 0, Math.max(0, built.sections.length - 1)));
     showToast(
       nextModern
-        ? 'Mix Modern: layered studio backing enabled'
-        : 'Original Only: pure cultural & acoustic instruments'
+        ? 'Mix Instruments: complementary studio backing enabled'
+        : 'Pure Only: isolated requested instrument(s)'
     );
   };
 
@@ -1624,8 +1654,14 @@ export default function App() {
     showToast('Removed track from library');
   };
 
-  const downloadBytes = (filename: string, bytes: Uint8Array) => {
-    const blob = new Blob([new Uint8Array(bytes)]);
+  const downloadBytes = (filename: string, bytes: Uint8Array, mime = 'application/octet-stream') => {
+    const part: ArrayBuffer =
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength &&
+      bytes.buffer instanceof ArrayBuffer
+        ? bytes.buffer
+        : new Uint8Array(bytes).buffer;
+    const blob = new Blob([part], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1636,33 +1672,98 @@ export default function App() {
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
-  const handleExportWav = async () => {
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDownloadMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [downloadMenuOpen]);
+
+  const getOrRenderMasterAudio = async (): Promise<{
+    snap: StudioStateSnapshot;
+    buffer: AudioBuffer;
+    wavBytes?: Uint8Array;
+  }> => {
+    const snap = snapshotRef.current;
+    const cached = renderedMasterCacheRef.current;
+    if (cached && cached.snap === snap) {
+      return cached;
+    }
+    const buffer = await renderSongOffline(snap, {});
+    const entry = { snap, buffer };
+    renderedMasterCacheRef.current = entry;
+    return entry;
+  };
+
+  const handleExportMedia = async (modeOverride?: DownloadMediaMode) => {
+    const mode = modeOverride ?? downloadMode;
     if (exporting) return;
+    setDownloadMenuOpen(false);
+    setDownloadMode(mode);
     setExporting(true);
-    setExportHint('Rendering 44.1kHz stereo master WAV...');
+    setExportProgressPct(mode === 'audio' ? 0 : 2);
+    setExportHint(
+      mode === 'audio'
+        ? 'Rendering stereo master WAV...'
+        : mode === 'spectrum'
+          ? 'Rendering audio & Spectrum visualizer video (.webm)...'
+          : 'Rendering audio & Oscilloscope visualizer video (.webm)...'
+    );
+    await new Promise((r) => setTimeout(r, 0));
     try {
-      const buf = await renderSongOffline(snapshotRef.current, {});
-      const { bytes } = encodeWav(buf, true);
-      downloadBytes(`${slug(spec.title)}.wav`, bytes);
-      showToast('Downloaded Stereo WAV');
-      setExportHint('Rendered clean stereo master WAV.');
+      const entry = await getOrRenderMasterAudio();
+      if (mode === 'audio') {
+        const wavBytes = entry.wavBytes ?? encodeWav(entry.buffer, true).bytes;
+        entry.wavBytes = wavBytes;
+        downloadBytes(`${slug(spec.title)}.wav`, wavBytes, 'audio/wav');
+        showToast('Downloaded Stereo WAV (Only Audio)');
+        setExportHint('Rendered clean stereo master WAV.');
+      } else {
+        setExportProgressPct(8);
+        const { bytes, mimeType, extension } = await exportVisualizerVideo({
+          audioBuffer: entry.buffer,
+          mode,
+          spec,
+          onProgress: (pct) => setExportProgressPct(pct),
+        });
+        const label = mode === 'spectrum' ? 'Spectrum' : 'Oscilloscope';
+        downloadBytes(`${slug(spec.title)}-${mode}.${extension}`, bytes, mimeType);
+        showToast(`Downloaded ${label} video (.${extension})`);
+        setExportHint(`Rendered HD stereo audio + ${label} visualizer video (.${extension}).`);
+      }
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'WAV export failed';
+      const msg = e instanceof Error ? e.message : 'Export failed';
       showToast(msg);
+      setExportHint(msg);
     } finally {
       setExporting(false);
+      setExportProgressPct(0);
     }
   };
 
   const handleExportZip = async () => {
     if (exporting) return;
     setExporting(true);
+    setExportHint('Rendering stereo master WAV + MIDI...');
+    await new Promise((r) => setTimeout(r, 0));
     try {
       const name = slug(spec.title);
-      setExportHint('Rendering stereo master WAV + MIDI...');
-      const mixBuf = await renderSongOffline(snapshotRef.current, {});
+      const entry = await getOrRenderMasterAudio();
+      const wavBytes = entry.wavBytes ?? encodeWav(entry.buffer, true).bytes;
+      entry.wavBytes = wavBytes;
       const files: { name: string; data: Uint8Array }[] = [
-        { name: `${name}/${name}.wav`, data: encodeWav(mixBuf, true).bytes },
+        { name: `${name}/${name}.wav`, data: wavBytes },
         { name: `${name}/${name}.mid`, data: buildMidi(song) },
         {
           name: `${name}/${name}.tonewright.json`,
@@ -1671,15 +1772,29 @@ export default function App() {
       ];
       if (includeStems) {
         const stemIds = TRACKS.filter((t) => song.tracks[t].length > 0 && !mix[t].mute);
-        for (let i = 0; i < stemIds.length; i++) {
-          const t = stemIds[i];
-          setExportHint(`Rendering stem ${i + 1}/${stemIds.length}: ${TRACK_LABEL[t]}...`);
-          const sb = await renderSongOffline(snapshotRef.current, { only: t });
-          files.push({ name: `${name}/stems/0${i + 1}-${t}.wav`, data: encodeWav(sb, false).bytes });
+        const batchSize = Engine.playing ? 1 : 2;
+        for (let b = 0; b < stemIds.length; b += batchSize) {
+          const batch = stemIds.slice(b, b + batchSize);
+          setExportHint(
+            `Rendering stems ${b + 1}-${Math.min(b + batch.length, stemIds.length)}/${stemIds.length}: ${batch.map((t) => TRACK_LABEL[t]).join(', ')}...`
+          );
+          const rendered = await Promise.all(
+            batch.map(async (t, offset) => {
+              const sb = await renderSongOffline(entry.snap, { only: t });
+              return {
+                name: `${name}/stems/0${b + offset + 1}-${t}.wav`,
+                data: encodeWav(sb, false).bytes,
+              };
+            })
+          );
+          files.push(...rendered);
+          await new Promise((r) => setTimeout(r, 0));
         }
       }
+      setExportHint('Packaging studio ZIP...');
+      await new Promise((r) => setTimeout(r, 0));
       const zipBytes = makeZip(files);
-      downloadBytes(`${name}.zip`, zipBytes);
+      downloadBytes(`${name}.zip`, zipBytes, 'application/zip');
       showToast('Downloaded studio ZIP package');
       setExportHint('ZIP includes stereo WAV mix, multi-track MIDI, and project JSON.');
     } catch (e: unknown) {
@@ -1871,13 +1986,23 @@ export default function App() {
 
             <button
               type="button"
-              onClick={handleExportWav}
+              onClick={() => void handleExportMedia(downloadMode)}
               disabled={exporting}
               className="inline-flex items-center gap-1.5 h-8 md:h-9 px-3 md:px-4 rounded-lg bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] text-xs font-bold hover:brightness-105 disabled:opacity-55 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{exporting ? 'Exporting...' : 'Export Mix'}</span>
-              <span className="sm:hidden">{exporting ? '...' : 'WAV'}</span>
+              <span className="hidden sm:inline">
+                {exporting
+                  ? `Rendering${exportProgressPct > 0 ? ` ${exportProgressPct}%` : '...'}`
+                  : downloadMode === 'spectrum'
+                    ? 'Export Spectrum'
+                    : downloadMode === 'oscilloscope'
+                      ? 'Export Oscilloscope'
+                      : 'Export Mix'}
+              </span>
+              <span className="sm:hidden">
+                {exporting ? '...' : downloadMode === 'audio' ? 'WAV' : 'WEBM'}
+              </span>
             </button>
           </div>
         </div>
@@ -2093,7 +2218,7 @@ export default function App() {
 
               <div
                 role="group"
-                aria-label="Arrangement style mode"
+                aria-label="Instrument mixing mode"
                 className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)]"
               >
                 <button
@@ -2101,28 +2226,28 @@ export default function App() {
                   data-testid="mode-original-btn"
                   aria-pressed={!mixModern}
                   onClick={() => handleToggleMixModern(false)}
-                  title="Keep cultural, devotional, and acoustic prompts pure without unrequested Western synths"
+                  title="Play only the requested instrument(s) without mixing unrequested drums, tanpura, or studio backing"
                   className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     !mixModern
                       ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
                       : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
                   }`}
                 >
-                  Original Only
+                  Pure Only
                 </button>
                 <button
                   type="button"
                   data-testid="mode-modern-btn"
                   aria-pressed={mixModern}
                   onClick={() => handleToggleMixModern(true)}
-                  title="Blend traditional instruments with studio chords, bass, and modern groove backing"
+                  title="Mix complementary studio instruments (drums, bass, chords, pads) with your requested instrument"
                   className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                     mixModern
                       ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
                       : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
                   }`}
                 >
-                  Mix Modern
+                  Mix Instruments
                 </button>
               </div>
             </div>
@@ -2500,6 +2625,67 @@ export default function App() {
                 <Bookmark className="w-3.5 h-3.5" />
                 Save
               </button>
+
+              <div className="relative" ref={downloadMenuRef}>
+                <button
+                  type="button"
+                  data-testid="player-download-btn"
+                  disabled={exporting}
+                  aria-expanded={downloadMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setDownloadMenuOpen((o) => !o)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] text-xs font-bold hover:brightness-105 disabled:opacity-55 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exporting ? `Rendering${exportProgressPct > 0 ? ` ${exportProgressPct}%` : '...'}` : 'Download'}</span>
+                  <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+                </button>
+                {downloadMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Download format options"
+                    data-testid="player-download-menu"
+                    className="absolute right-0 mt-1.5 w-60 rounded-xl border border-[var(--tw-line2)] bg-[var(--tw-panel)] p-1.5 shadow-xl z-50 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportMedia('audio')}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs font-semibold text-[var(--tw-fg)] hover:bg-[var(--tw-panel2)]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Music className="w-3.5 h-3.5 text-[var(--tw-accent)]" />
+                        Only Audio
+                      </span>
+                      <span className="font-mono-tab text-[10px] text-[var(--tw-muted)]">.WAV</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportMedia('spectrum')}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs font-semibold text-[var(--tw-fg)] hover:bg-[var(--tw-panel2)]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <AudioLines className="w-3.5 h-3.5 text-[var(--tw-accent)]" />
+                        With Spectrum
+                      </span>
+                      <span className="font-mono-tab text-[10px] text-[var(--tw-muted)]">.WEBM</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleExportMedia('oscilloscope')}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-left text-xs font-semibold text-[var(--tw-fg)] hover:bg-[var(--tw-panel2)]"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Activity className="w-3.5 h-3.5 text-[var(--tw-accent)]" />
+                        With Oscilloscope
+                      </span>
+                      <span className="font-mono-tab text-[10px] text-[var(--tw-muted)]">.WEBM</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -2769,7 +2955,9 @@ export default function App() {
             library={library}
             shareCodeInput={shareCodeInput}
             includeStems={includeStems}
+            downloadMode={downloadMode}
             exporting={exporting}
+            exportProgressPct={exportProgressPct}
             exportHint={exportHint}
             onChangeShareCodeInput={setShareCodeInput}
             onCopyShareCode={async () => {
@@ -2797,12 +2985,14 @@ export default function App() {
             }}
             onDeleteLibraryItem={handleDeleteLibrary}
             onToggleIncludeStems={setIncludeStems}
+            onChangeDownloadMode={setDownloadMode}
             onExportZip={handleExportZip}
-            onExportWav={handleExportWav}
+            onExportSelected={handleExportMedia}
             onExportJson={() => {
               downloadBytes(
                 `${slug(spec.title)}.tonewright.json`,
-                new TextEncoder().encode(JSON.stringify(serializeCurrent(), null, 2))
+                new TextEncoder().encode(JSON.stringify(serializeCurrent(), null, 2)),
+                'application/json'
               );
               showToast('Downloaded project JSON');
             }}

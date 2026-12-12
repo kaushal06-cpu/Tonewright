@@ -443,6 +443,145 @@ test('generateSong weaves dhol/damru/tabla kits and renders centered acoustic sh
   assert.ok(song.tracks.pad.every((e) => (e.pan || 0) === 0), 'Expected centered harmonium drone');
 });
 
+test('generateSong plays explicit leads in intro, isolates spotlight instruments, and shapes distinct backgrounds per prompt', () => {
+  const trumpetPop = parsePrompt('happy pop with trumpet', { mixModern: false });
+  trumpetPop.bars = 16;
+  const trumpetSong = generateSong(trumpetPop, 'shared-seed');
+  assert.ok(
+    trumpetSong.tracks.lead.some((e) => e.t < trumpetSong.stepsPerBar * 4),
+    'Expected explicitly requested trumpet lead to play during intro instead of silent intro'
+  );
 
+  const guitarSolo = parsePrompt('electric guitar', { mixModern: false });
+  guitarSolo.bars = 16;
+  const guitarSong = generateSong(guitarSolo, 'shared-seed');
+  assert.ok(guitarSong.tracks.lead.length > 0, 'Expected electric guitar lead events');
+  assert.equal(guitarSong.tracks.drums.length, 0, 'Spotlight electric guitar should not trigger unrequested drums');
+  assert.equal(guitarSong.tracks.pad.length, 0, 'Spotlight electric guitar should not trigger unrequested warmpad');
+  assert.equal(guitarSong.tracks.fx.length, 0, 'Spotlight electric guitar should omit EDM sweeps');
 
+  const happyBand = parsePrompt('happy energetic pop groove with synthesizer lead');
+  const darkBand = parsePrompt('dark brooding cinematic orchestra with cello and strings');
+  const happySong = generateSong(happyBand, 'shared-seed');
+  const darkSong = generateSong(darkBand, 'shared-seed');
+  assert.notDeepEqual(
+    happySong.tracks.bass.slice(0, 8).map((e) => [e.t, e.n]),
+    darkSong.tracks.bass.slice(0, 8).map((e) => [e.t, e.n]),
+    'Expected distinct prompts to produce distinct musical basslines and chordal backgrounds'
+  );
+});
 
+import { encodeWav } from './exportUtils';
+
+test('encodeWav produces valid 16-bit stereo PCM headers/samples and makeZip computes accurate CRC32', () => {
+  const sr = 44100;
+  const left = new Float32Array([0, 0.5, -0.5, 1.5, -1.5, 0.25]);
+  const right = new Float32Array([0, -0.25, 0.5, -1.2, 0.75, -0.5]);
+  const fakeBuf = {
+    numberOfChannels: 2,
+    length: left.length,
+    sampleRate: sr,
+    getChannelData: (c: number) => (c === 0 ? left : right),
+  } as unknown as AudioBuffer;
+
+  const { bytes: rawWav, peak } = encodeWav(fakeBuf, false);
+  assert.equal(peak, 1.5);
+  const view = new DataView(rawWav.buffer);
+  assert.equal(String.fromCharCode(rawWav[0], rawWav[1], rawWav[2], rawWav[3]), 'RIFF');
+  assert.equal(String.fromCharCode(rawWav[8], rawWav[9], rawWav[10], rawWav[11]), 'WAVE');
+  assert.equal(view.getUint32(24, true), sr);
+  assert.equal(view.getUint32(40, true), left.length * 4);
+  assert.equal(view.getInt16(44, true), 0);
+  assert.equal(view.getInt16(48, true), Math.round(0.5 * 32767));
+  assert.equal(view.getInt16(50, true), Math.round(-0.25 * 32767));
+  assert.equal(view.getInt16(56, true), 32767);
+  assert.equal(view.getInt16(60, true), -32767);
+
+  // Known IEEE 802.3 CRC32("123456789") = 0xCBF43926
+  const crcSample = new TextEncoder().encode('123456789');
+  const zip = makeZip([{ name: 'crc.txt', data: crcSample }]);
+  const zipView = new DataView(zip.buffer);
+  assert.equal(zipView.getUint32(14, true), 0xcbf43926);
+  assert.equal(zipView.getUint32(18, true), 9);
+});
+
+import { buildStandardOpusHead, buildWebmFromPackets, computeSpectrumBars } from './visualizerExport';
+
+test('visualizerExport computes accurate FFT spectrum peaks and builds valid EBML WebM mux', () => {
+  const sr = 48000;
+  const mono = new Float32Array(2048);
+  // 440 Hz pure tone
+  for (let i = 0; i < mono.length; i++) {
+    mono[i] = 0.8 * Math.sin((2 * Math.PI * 440 * i) / sr);
+  }
+  const bars = new Float32Array(72);
+  computeSpectrumBars(mono, sr, 1024, bars);
+  let maxBar = 0;
+  let maxIdx = 0;
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i] > maxBar) {
+      maxBar = bars[i];
+      maxIdx = i;
+    }
+  }
+  // 440 Hz maps around bar ~28 of 72 on 45..14000 Hz log scale
+  assert.ok(maxBar > 0.65, `Expected strong FFT peak for 440 Hz, got ${maxBar}`);
+  assert.ok(maxIdx >= 23 && maxIdx <= 34, `Expected peak near ~440 Hz log bin, got bar ${maxIdx}`);
+
+  const opusHead = buildStandardOpusHead(2, 48000);
+  assert.equal(opusHead.length, 19);
+  assert.equal(String.fromCharCode(...opusHead.slice(0, 8)), 'OpusHead');
+
+  const webm = buildWebmFromPackets({
+    width: 960,
+    height: 540,
+    sampleRate: 48000,
+    channels: 2,
+    durationMs: 2500,
+    packets: [
+      { trackNumber: 1, timestampMs: 0, isKey: true, data: new Uint8Array([0x10, 0x20, 0x30]) },
+      { trackNumber: 2, timestampMs: 0, isKey: true, data: new Uint8Array([0xaa, 0xbb]) },
+      { trackNumber: 1, timestampMs: 2000, isKey: true, data: new Uint8Array([0x40, 0x50]) },
+    ],
+  });
+  // EBML header starts with 0x1A 0x45 0xDF 0xA3 and contains "webm" + V_VP8 + A_OPUS
+  assert.deepEqual(Array.from(webm.slice(0, 4)), [0x1a, 0x45, 0xdf, 0xa3]);
+  const ascii = Array.from(webm, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+  assert.ok(ascii.includes('webm'), 'Expected DocType webm');
+  assert.ok(ascii.includes('V_VP8'), 'Expected video track V_VP8');
+  assert.ok(ascii.includes('A_OPUS'), 'Expected audio track A_OPUS');
+});
+
+import { applyMixModeToSpec, mergeAISpec } from './promptParser';
+
+test('generateSong emits ONLY the requested solo instrument in Pure Only mode (even with AI sectionOverrides) and blends when Mix Instruments is enabled', () => {
+  for (const name of ['sitar', 'bansuri', 'trumpet', 'violin']) {
+    const base = parsePrompt(name, { mixModern: false });
+    base.bars = 16;
+    const merged = mergeAISpec(base, {
+      drums: true,
+      bass: 'sub808',
+      chords: 'brass',
+      pad: 'warmpad',
+      arp: 'tanpura',
+      lead: name,
+      sectionOverrides: [
+        { sectionType: 'chorus', drums: true, bass: true, chords: true, pad: true, arp: true, lead: true },
+      ],
+    });
+    const pureSong = generateSong(merged, `pure-${name}-seed`);
+    assert.ok(pureSong.tracks.lead.length > 0, `Expected ${name} lead track notes`);
+    assert.equal(pureSong.tracks.drums.length, 0, `Expected zero drums for pure ${name}`);
+    assert.equal(pureSong.tracks.bass.length, 0, `Expected zero bass for pure ${name}`);
+    assert.equal(pureSong.tracks.chords.length, 0, `Expected zero unrequested chords for pure ${name}`);
+    assert.equal(pureSong.tracks.pad.length, 0, `Expected zero unrequested pad for pure ${name}`);
+    assert.equal(pureSong.tracks.arp.length, 0, `Expected zero unrequested arp/tanpura for pure ${name}`);
+    assert.equal(pureSong.tracks.fx.length, 0, `Expected zero FX sweeps for pure ${name}`);
+
+    const mixedSpec = applyMixModeToSpec(merged, true);
+    const mixedSong = generateSong(mixedSpec, `pure-${name}-seed`);
+    assert.ok(mixedSong.tracks.lead.length > 0, `Mixed ${name} keeps lead`);
+    assert.ok(mixedSong.tracks.drums.length > 0, `Mixed ${name} enables drums`);
+    assert.ok(mixedSong.tracks.chords.length > 0, `Mixed ${name} enables chords`);
+  }
+});

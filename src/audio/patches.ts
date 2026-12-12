@@ -18,32 +18,30 @@ function getStore(ctx: BaseAudioContext) {
   return s;
 }
 
-/** Seamless cross-faded white noise buffer (zero loop clicks). */
-export function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
-  const s = getStore(ctx);
-  if (s.noise) return s.noise;
-  const sr = ctx.sampleRate;
+const rawNoiseCache = new Map<number, Float32Array>();
+const rawPinkCache = new Map<number, Float32Array>();
+const rawWaveCache = new Map<string, { real: Float32Array; imag: Float32Array }>();
+
+function getRawNoiseData(sr: number): Float32Array {
+  let d = rawNoiseCache.get(sr);
+  if (d) return d;
   const len = sr * 3;
-  const buf = ctx.createBuffer(1, len, sr);
-  const d = buf.getChannelData(0);
+  d = new Float32Array(len);
   for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
   const cf = Math.min(2048, Math.floor(len / 8));
   for (let i = 0; i < cf; i++) {
     const t = i / cf;
     d[i] = d[i] * Math.sin(t * Math.PI * 0.5) + d[len - cf + i] * Math.cos(t * Math.PI * 0.5);
   }
-  s.noise = buf;
-  return buf;
+  rawNoiseCache.set(sr, d);
+  return d;
 }
 
-/** Smooth Paul Kellet pink noise buffer, seamless loop. */
-export function getPinkNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
-  const s = getStore(ctx);
-  if (s.pinkNoise) return s.pinkNoise;
-  const sr = ctx.sampleRate;
+function getRawPinkData(sr: number): Float32Array {
+  let d = rawPinkCache.get(sr);
+  if (d) return d;
   const len = sr * 4;
-  const buf = ctx.createBuffer(1, len, sr);
-  const d = buf.getChannelData(0);
+  d = new Float32Array(len);
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
   for (let i = 0; i < len; i++) {
     const white = Math.random() * 2 - 1;
@@ -61,6 +59,30 @@ export function getPinkNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
     const t = i / cf;
     d[i] = d[i] * Math.sin(t * Math.PI * 0.5) + d[len - cf + i] * Math.cos(t * Math.PI * 0.5);
   }
+  rawPinkCache.set(sr, d);
+  return d;
+}
+
+/** Seamless cross-faded white noise buffer (zero loop clicks). */
+export function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+  const s = getStore(ctx);
+  if (s.noise) return s.noise;
+  const sr = ctx.sampleRate;
+  const raw = getRawNoiseData(sr);
+  const buf = ctx.createBuffer(1, raw.length, sr);
+  buf.getChannelData(0).set(raw);
+  s.noise = buf;
+  return buf;
+}
+
+/** Smooth Paul Kellet pink noise buffer, seamless loop. */
+export function getPinkNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+  const s = getStore(ctx);
+  if (s.pinkNoise) return s.pinkNoise;
+  const sr = ctx.sampleRate;
+  const raw = getRawPinkData(sr);
+  const buf = ctx.createBuffer(1, raw.length, sr);
+  buf.getChannelData(0).set(raw);
   s.pinkNoise = buf;
   return buf;
 }
@@ -104,87 +126,87 @@ export function getWarmWave(ctx: BaseAudioContext, kind: WarmWaveKind, freq = 22
   const key = `${kind}:${N}`;
   if (s.waves[key]) return s.waves[key];
 
-  const real = new Float32Array(N);
-  const imag = new Float32Array(N);
+  let coeffs = rawWaveCache.get(key);
+  if (!coeffs) {
+    const real = new Float32Array(N);
+    const imag = new Float32Array(N);
 
-  const sigma = (n: number, maxN: number) => {
-    if (n === 0) return 1;
-    const x = (Math.PI * n) / maxN;
-    return Math.sin(x) / x;
-  };
+    const sigma = (n: number, maxN: number) => {
+      if (n === 0) return 1;
+      const x = (Math.PI * n) / maxN;
+      return Math.sin(x) / x;
+    };
 
-  if (kind === 'warmSaw') {
-    for (let n = 1; n < N; n++) imag[n] = (1 / n) * sigma(n, N) * Math.pow(0.92, n - 1);
-  } else if (kind === 'warmSquare') {
-    for (let n = 1; n < N; n += 2) imag[n] = (1 / n) * sigma(n, N) * Math.pow(0.91, n - 1);
-  } else if (kind === 'pulse25') {
-    for (let n = 1; n < N; n++) real[n] = (2 / (n * Math.PI)) * Math.sin(n * Math.PI * 0.25) * sigma(n, N);
-  } else if (kind === 'piano') {
-    [0, 1, 0.56, 0.32, 0.18, 0.1, 0.06, 0.032, 0.018].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'organ') {
-    [0, 1, 0.68, 0.44, 0.28, 0.1, 0.15, 0, 0.06].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'brass') {
-    [0, 1, 0.72, 0.52, 0.36, 0.22, 0.13, 0.07, 0.035].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'glass') {
-    [0, 1, 0.12, 0.34, 0.05, 0.16, 0.02, 0.06].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'veena') {
-    [0, 1, 0.62, 0.38, 0.22, 0.13, 0.07, 0.035].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'santoor') {
-    [0, 1, 0.4, 0.25, 0.13, 0.07].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'rudra') {
-    [0, 1, 0.78, 0.48, 0.26, 0.14, 0.07].forEach((a, i) => {
-      if (i < N) imag[i] = a;
-    });
-  } else if (kind === 'bow') {
-    // Bowed string Helmholtz slip-stick harmonic profile (strong fundamental + rich warm 2nd/3rd/5th, rounded roll-off)
-    for (let n = 1; n < N; n++) {
-      const notch = n % 6 === 0 ? 0.45 : 1;
-      imag[n] = (1 / Math.pow(n, 1.18)) * notch * sigma(n, N) * Math.pow(0.9, n - 1);
+    if (kind === 'warmSaw') {
+      for (let n = 1; n < N; n++) imag[n] = (1 / n) * sigma(n, N) * Math.pow(0.92, n - 1);
+    } else if (kind === 'warmSquare') {
+      for (let n = 1; n < N; n += 2) imag[n] = (1 / n) * sigma(n, N) * Math.pow(0.91, n - 1);
+    } else if (kind === 'pulse25') {
+      for (let n = 1; n < N; n++) real[n] = (2 / (n * Math.PI)) * Math.sin(n * Math.PI * 0.25) * sigma(n, N);
+    } else if (kind === 'piano') {
+      [0, 1, 0.56, 0.32, 0.18, 0.1, 0.06, 0.032, 0.018].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'organ') {
+      [0, 1, 0.68, 0.44, 0.28, 0.1, 0.15, 0, 0.06].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'brass') {
+      [0, 1, 0.72, 0.52, 0.36, 0.22, 0.13, 0.07, 0.035].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'glass') {
+      [0, 1, 0.12, 0.34, 0.05, 0.16, 0.02, 0.06].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'veena') {
+      [0, 1, 0.62, 0.38, 0.22, 0.13, 0.07, 0.035].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'santoor') {
+      [0, 1, 0.4, 0.25, 0.13, 0.07].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'rudra') {
+      [0, 1, 0.78, 0.48, 0.26, 0.14, 0.07].forEach((a, i) => {
+        if (i < N) imag[i] = a;
+      });
+    } else if (kind === 'bow') {
+      for (let n = 1; n < N; n++) {
+        const notch = n % 6 === 0 ? 0.45 : 1;
+        imag[n] = (1 / Math.pow(n, 1.18)) * notch * sigma(n, N) * Math.pow(0.9, n - 1);
+      }
+    } else if (kind === 'reed') {
+      for (let n = 1; n < N; n++) {
+        const nasal = n >= 2 && n <= 6 ? 1.18 : 0.85;
+        imag[n] = (1 / Math.pow(n, 0.95)) * nasal * sigma(n, N) * Math.pow(0.89, n - 1);
+      }
+    } else if (kind === 'hollow') {
+      for (let n = 1; n < N; n++) {
+        const weight = n % 2 === 1 ? 1 / n : 0.14 / n;
+        imag[n] = weight * sigma(n, N) * Math.pow(0.9, n - 1);
+      }
+    } else if (kind === 'jawari') {
+      for (let n = 1; n < N; n++) {
+        const hum = n >= 3 && n <= 9 ? 1.28 : 1;
+        imag[n] = (1 / Math.pow(n, 0.84)) * hum * sigma(n, N) * Math.pow(0.93, n - 1);
+      }
+    } else if (kind === 'steel') {
+      for (let n = 1; n < N; n++) {
+        imag[n] = (1 / Math.pow(n, 1.05)) * sigma(n, N) * Math.pow(0.91, n - 1);
+      }
+    } else if (kind === 'freeReed') {
+      for (let n = 1; n < N; n++) {
+        const nasal = n >= 2 && n <= 6 ? 1.24 : n <= 9 ? 0.96 : 0.72;
+        imag[n] = (1 / Math.pow(n, 0.82)) * nasal * sigma(n, N) * Math.pow(0.91, n - 1);
+      }
     }
-  } else if (kind === 'reed') {
-    // Double-reed & free-reed spectrum (oboe, shehnai, harmonium, accordion)
-    for (let n = 1; n < N; n++) {
-      const nasal = n >= 2 && n <= 6 ? 1.18 : 0.85;
-      imag[n] = (1 / Math.pow(n, 0.95)) * nasal * sigma(n, N) * Math.pow(0.89, n - 1);
-    }
-  } else if (kind === 'hollow') {
-    // Cylindrical-bore odd-harmonic curve (clarinet, woody flute low register)
-    for (let n = 1; n < N; n++) {
-      const weight = n % 2 === 1 ? 1 / n : 0.14 / n;
-      imag[n] = weight * sigma(n, N) * Math.pow(0.9, n - 1);
-    }
-  } else if (kind === 'jawari') {
-    // Parabolic sitar/tanpura bridge curve with bright upper-partial shimmer
-    for (let n = 1; n < N; n++) {
-      const hum = n >= 3 && n <= 9 ? 1.28 : 1;
-      imag[n] = (1 / Math.pow(n, 0.84)) * hum * sigma(n, N) * Math.pow(0.93, n - 1);
-    }
-  } else if (kind === 'steel') {
-    // Acoustic steel guitar / mandolin plucked wire harmonics
-    for (let n = 1; n < N; n++) {
-      imag[n] = (1 / Math.pow(n, 1.05)) * sigma(n, N) * Math.pow(0.91, n - 1);
-    }
-  } else if (kind === 'freeReed') {
-    // Authentic brass free-reed Harmonium / Shruti spectrum: strong odd & even partials with nasal wooden box formants
-    for (let n = 1; n < N; n++) {
-      const nasal = n >= 2 && n <= 6 ? 1.24 : n <= 9 ? 0.96 : 0.72;
-      imag[n] = (1 / Math.pow(n, 0.82)) * nasal * sigma(n, N) * Math.pow(0.91, n - 1);
-    }
+
+    coeffs = { real, imag };
+    rawWaveCache.set(key, coeffs);
   }
 
-  const pw = ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+  const pw = ctx.createPeriodicWave(coeffs.real, coeffs.imag, { disableNormalization: false });
   s.waves[key] = pw;
   return pw;
 }

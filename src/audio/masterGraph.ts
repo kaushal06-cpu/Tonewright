@@ -3,33 +3,92 @@ import { STYLES, TRACKS } from '../music/styles';
 import { clamp } from '../music/theory';
 import { biq, getPinkNoiseBuffer } from './patches';
 
+const rawIrCache = new Map<string, { left: Float32Array; right: Float32Array; len: number }>();
+
 /** Silky 3D stereo studio room IR: distinct L/R early reflections + frequency-damped late hall tail. */
 function makeStudioIR(ctx: BaseAudioContext, secs: number): AudioBuffer {
   const sr = ctx.sampleRate;
-  const len = Math.max(sr * 0.6, Math.round(sr * clamp(secs, 0.8, 4.5)));
-  const buf = ctx.createBuffer(2, len, sr);
-  const erTapsL = [0.013, 0.023, 0.037, 0.053];
-  const erTapsR = [0.017, 0.029, 0.043, 0.061];
-
-  for (let ch = 0; ch < 2; ch++) {
-    const d = buf.getChannelData(ch);
-    const taps = ch === 0 ? erTapsL : erTapsR;
-    for (let ti = 0; ti < taps.length; ti++) {
-      const idx = Math.min(len - 1, Math.round(taps[ti] * sr));
-      d[idx] += (ti % 2 === 0 ? 1 : -1) * (0.34 / (ti + 1));
-    }
-
-    let lpState = 0;
+  const clampedSecs = Math.round(clamp(secs, 0.8, 4.5) * 100) / 100;
+  const cacheKey = `${sr}:${clampedSecs}`;
+  let cached = rawIrCache.get(cacheKey);
+  if (!cached) {
+    const len = Math.max(Math.round(sr * 0.6), Math.round(sr * clampedSecs));
+    const left = new Float32Array(len);
+    const right = new Float32Array(len);
+    const erTapsL = [0.013, 0.023, 0.037, 0.053];
+    const erTapsR = [0.017, 0.029, 0.043, 0.061];
     const preDelaySamp = Math.round(sr * 0.016);
-    for (let i = preDelaySamp; i < len; i++) {
-      const t = (i - preDelaySamp) / (len - preDelaySamp);
-      const env = Math.pow(1 - t, 2.35) * Math.min(1, (i - preDelaySamp) / (sr * 0.028));
-      const raw = (Math.random() * 2 - 1) * env;
-      lpState = lpState * 0.78 + raw * 0.22;
-      d[i] += lpState * 0.54;
+    const span = Math.max(1, len - preDelaySamp);
+    const rampSamp = sr * 0.028;
+
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ch === 0 ? left : right;
+      const taps = ch === 0 ? erTapsL : erTapsR;
+      for (let ti = 0; ti < taps.length; ti++) {
+        const idx = Math.min(len - 1, Math.round(taps[ti] * sr));
+        d[idx] += (ti % 2 === 0 ? 1 : -1) * (0.34 / (ti + 1));
+      }
+
+      let lpState = 0;
+      for (let i = preDelaySamp; i < len; i++) {
+        const t = (i - preDelaySamp) / span;
+        const env = Math.pow(1 - t, 2.35) * Math.min(1, (i - preDelaySamp) / rampSamp);
+        const raw = (Math.random() * 2 - 1) * env;
+        lpState = lpState * 0.78 + raw * 0.22;
+        d[i] += lpState * 0.54;
+      }
     }
+    cached = { left, right, len };
+    rawIrCache.set(cacheKey, cached);
   }
+
+  const buf = ctx.createBuffer(2, cached.len, sr);
+  buf.getChannelData(0).set(cached.left);
+  buf.getChannelData(1).set(cached.right);
   return buf;
+}
+
+export const MASTER_SEND_RATIOS: {
+  rev: Record<TrackId, number>;
+  del: Record<TrackId, number>;
+  ch: Record<TrackId, number>;
+} = {
+  rev: {
+    drums: 0.08,
+    bass: 0,
+    chords: 0.28,
+    pad: 0.44,
+    arp: 0.30,
+    lead: 0.32,
+    fx: 0.38,
+  },
+  del: {
+    drums: 0,
+    bass: 0,
+    chords: 0.10,
+    pad: 0.14,
+    arp: 0.24,
+    lead: 0.24,
+    fx: 0.22,
+  },
+  ch: {
+    drums: 0,
+    bass: 0,
+    chords: 0.12,
+    pad: 0.24,
+    arp: 0.04,
+    lead: 0,
+    fx: 0.10,
+  },
+};
+
+export interface MasterGraphOptions {
+  neededBuses?: {
+    reverb?: boolean;
+    delay?: boolean;
+    chorus?: boolean;
+    texture?: boolean;
+  };
 }
 
 export interface MasterGraph {
@@ -37,9 +96,9 @@ export interface MasterGraph {
   tracks: Record<TrackId, GainNode>;
   auditionBus: GainNode;
   panners: Record<TrackId, StereoPannerNode>;
-  sendReverb: Record<TrackId, GainNode>;
-  sendDelay: Record<TrackId, GainNode>;
-  sendChorus: Record<TrackId, GainNode>;
+  sendReverb: Partial<Record<TrackId, GainNode>>;
+  sendDelay: Partial<Record<TrackId, GainNode>>;
+  sendChorus: Partial<Record<TrackId, GainNode>>;
   eq: { bass: BiquadFilterNode; mid: BiquadFilterNode; treble: BiquadFilterNode };
   masterGain: GainNode;
   analyser: AnalyserNode | null;
@@ -55,7 +114,16 @@ export interface MasterGraph {
   duckSidechain: (t: number, amount: number, bpm: number) => void;
 }
 
-export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): MasterGraph {
+export function createMasterGraph(
+  ctx: BaseAudioContext,
+  withAnalyser = true,
+  opts: MasterGraphOptions = {}
+): MasterGraph {
+  const enableReverb = opts.neededBuses?.reverb ?? true;
+  const enableDelay = opts.neededBuses?.delay ?? true;
+  const enableChorus = opts.neededBuses?.chorus ?? true;
+  const enableTexture = opts.neededBuses?.texture ?? true;
+
   // Master Bus Architecture (High-headroom, zero intermodulation buzz):
   // Tracks -> Track HPF -> Panners -> Dry/Duck Bus & Sends -> Sum Headroom Stage -> Tone Filter -> 3-Band EQ
   // -> Gentle Bus Glue -> Clean Peak Safety Limiter -> Master Gain -> Analyser -> Out
@@ -106,81 +174,95 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   }
 
   // Silk Convolution Reverb Send (high-passed cleanly so low-end never muddies)
-  const revIn = ctx.createGain();
-  const revHP = biq(ctx, 'highpass', 260, 0.55);
-  const revLP = biq(ctx, 'lowpass', 4200, 0.48);
-  const convolver = ctx.createConvolver();
-  convolver.buffer = makeStudioIR(ctx, 2.0);
-  const revOut = ctx.createGain();
-  revOut.gain.value = 0.2;
-  revIn.connect(revHP);
-  revHP.connect(revLP);
-  revLP.connect(convolver);
-  convolver.connect(revOut);
-  revOut.connect(sumBus);
+  let revIn: GainNode | null = null;
+  let revOut: GainNode | null = null;
+  if (enableReverb) {
+    revIn = ctx.createGain();
+    const revHP = biq(ctx, 'highpass', 260, 0.55);
+    const revLP = biq(ctx, 'lowpass', 4200, 0.48);
+    const convolver = ctx.createConvolver();
+    convolver.buffer = makeStudioIR(ctx, withAnalyser ? 2.0 : 1.15);
+    revOut = ctx.createGain();
+    revOut.gain.value = 0.2;
+    revIn.connect(revHP);
+    revHP.connect(revLP);
+    revLP.connect(convolver);
+    convolver.connect(revOut);
+    revOut.connect(sumBus);
+  }
 
   // Stereo Ping-Pong Delay Send
-  const delIn = ctx.createGain();
-  const delL = ctx.createDelay(2.0);
-  const delR = ctx.createDelay(2.0);
-  delL.delayTime.value = 0.24;
-  delR.delayTime.value = 0.36;
-  const delFbL = ctx.createGain();
-  const delFbR = ctx.createGain();
-  delFbL.gain.value = 0.22;
-  delFbR.gain.value = 0.22;
-  const delDamp = biq(ctx, 'lowpass', 2400, 0.55);
-  const delPanL = ctx.createStereoPanner();
-  const delPanR = ctx.createStereoPanner();
-  delPanL.pan.value = -0.42;
-  delPanR.pan.value = 0.42;
-  const delOut = ctx.createGain();
-  delOut.gain.value = 0.14;
+  let delIn: GainNode | null = null;
+  let delL: DelayNode | null = null;
+  let delR: DelayNode | null = null;
+  let delOut: GainNode | null = null;
+  if (enableDelay) {
+    delIn = ctx.createGain();
+    delL = ctx.createDelay(2.0);
+    delR = ctx.createDelay(2.0);
+    delL.delayTime.value = 0.24;
+    delR.delayTime.value = 0.36;
+    const delFbL = ctx.createGain();
+    const delFbR = ctx.createGain();
+    delFbL.gain.value = 0.22;
+    delFbR.gain.value = 0.22;
+    const delDamp = biq(ctx, 'lowpass', 2400, 0.55);
+    const delPanL = ctx.createStereoPanner();
+    const delPanR = ctx.createStereoPanner();
+    delPanL.pan.value = -0.42;
+    delPanR.pan.value = 0.42;
+    delOut = ctx.createGain();
+    delOut.gain.value = 0.14;
 
-  delIn.connect(delDamp);
-  delDamp.connect(delL);
-  delL.connect(delPanL);
-  delPanL.connect(delOut);
-  delL.connect(delFbL);
-  delFbL.connect(delR);
-  delR.connect(delPanR);
-  delPanR.connect(delOut);
-  delR.connect(delFbR);
-  delFbR.connect(delL);
-  delOut.connect(sumBus);
+    delIn.connect(delDamp);
+    delDamp.connect(delL);
+    delL.connect(delPanL);
+    delPanL.connect(delOut);
+    delL.connect(delFbL);
+    delFbL.connect(delR);
+    delR.connect(delPanR);
+    delPanR.connect(delOut);
+    delR.connect(delFbR);
+    delFbR.connect(delL);
+    delOut.connect(sumBus);
+  }
 
   // Subtle Stereo Dimension Chorus (pad/chords only so leads never comb-filter)
-  const chIn = ctx.createGain();
-  const chL = ctx.createDelay(0.1);
-  const chR = ctx.createDelay(0.1);
-  chL.delayTime.value = 0.013;
-  chR.delayTime.value = 0.018;
-  const chLfo = ctx.createOscillator();
-  chLfo.type = 'sine';
-  chLfo.frequency.value = 0.42;
-  const chDepthL = ctx.createGain();
-  const chDepthR = ctx.createGain();
-  chDepthL.gain.value = 0.0018;
-  chDepthR.gain.value = -0.0018;
-  chLfo.connect(chDepthL);
-  chLfo.connect(chDepthR);
-  chDepthL.connect(chL.delayTime);
-  chDepthR.connect(chR.delayTime);
-  chLfo.start();
-  const chPanL = ctx.createStereoPanner();
-  const chPanR = ctx.createStereoPanner();
-  chPanL.pan.value = -0.58;
-  chPanR.pan.value = 0.58;
-  const chOut = ctx.createGain();
-  chOut.gain.value = 0.12;
+  let chIn: GainNode | null = null;
+  let chOut: GainNode | null = null;
+  if (enableChorus) {
+    chIn = ctx.createGain();
+    const chL = ctx.createDelay(0.1);
+    const chR = ctx.createDelay(0.1);
+    chL.delayTime.value = 0.013;
+    chR.delayTime.value = 0.018;
+    const chLfo = ctx.createOscillator();
+    chLfo.type = 'sine';
+    chLfo.frequency.value = 0.42;
+    const chDepthL = ctx.createGain();
+    const chDepthR = ctx.createGain();
+    chDepthL.gain.value = 0.0018;
+    chDepthR.gain.value = -0.0018;
+    chLfo.connect(chDepthL);
+    chLfo.connect(chDepthR);
+    chDepthL.connect(chL.delayTime);
+    chDepthR.connect(chR.delayTime);
+    chLfo.start();
+    const chPanL = ctx.createStereoPanner();
+    const chPanR = ctx.createStereoPanner();
+    chPanL.pan.value = -0.58;
+    chPanR.pan.value = 0.58;
+    chOut = ctx.createGain();
+    chOut.gain.value = 0.12;
 
-  chIn.connect(chL);
-  chIn.connect(chR);
-  chL.connect(chPanL);
-  chR.connect(chPanR);
-  chPanL.connect(chOut);
-  chPanR.connect(chOut);
-  chOut.connect(sumBus);
+    chIn.connect(chL);
+    chIn.connect(chR);
+    chL.connect(chPanL);
+    chR.connect(chPanR);
+    chPanL.connect(chOut);
+    chPanR.connect(chOut);
+    chOut.connect(sumBus);
+  }
 
   // Wire Clean Linear Mastering Chain
   dryBus.connect(sumBus);
@@ -206,37 +288,9 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   // Per-track strips
   const tracks = {} as Record<TrackId, GainNode>;
   const panners = {} as Record<TrackId, StereoPannerNode>;
-  const sendReverb = {} as Record<TrackId, GainNode>;
-  const sendDelay = {} as Record<TrackId, GainNode>;
-  const sendChorus = {} as Record<TrackId, GainNode>;
-
-  const revRatios: Record<TrackId, number> = {
-    drums: 0.08,
-    bass: 0,
-    chords: 0.28,
-    pad: 0.44,
-    arp: 0.30,
-    lead: 0.32,
-    fx: 0.38,
-  };
-  const delRatios: Record<TrackId, number> = {
-    drums: 0,
-    bass: 0,
-    chords: 0.10,
-    pad: 0.14,
-    arp: 0.24,
-    lead: 0.24,
-    fx: 0.22,
-  };
-  const chRatios: Record<TrackId, number> = {
-    drums: 0,
-    bass: 0,
-    chords: 0.12,
-    pad: 0.24,
-    arp: 0.04,
-    lead: 0,
-    fx: 0.10,
-  };
+  const sendReverb: Partial<Record<TrackId, GainNode>> = {};
+  const sendDelay: Partial<Record<TrackId, GainNode>> = {};
+  const sendChorus: Partial<Record<TrackId, GainNode>> = {};
 
   for (const t of TRACKS) {
     const g = ctx.createGain();
@@ -253,41 +307,51 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     }
     p.connect(targetDry);
 
-    const rs = ctx.createGain();
-    rs.gain.value = revRatios[t];
-    p.connect(rs);
-    rs.connect(revIn);
+    if (revIn && MASTER_SEND_RATIOS.rev[t] > 0) {
+      const rs = ctx.createGain();
+      rs.gain.value = MASTER_SEND_RATIOS.rev[t];
+      p.connect(rs);
+      rs.connect(revIn);
+      sendReverb[t] = rs;
+    }
 
-    const ds = ctx.createGain();
-    ds.gain.value = delRatios[t];
-    p.connect(ds);
-    ds.connect(delIn);
+    if (delIn && MASTER_SEND_RATIOS.del[t] > 0) {
+      const ds = ctx.createGain();
+      ds.gain.value = MASTER_SEND_RATIOS.del[t];
+      p.connect(ds);
+      ds.connect(delIn);
+      sendDelay[t] = ds;
+    }
 
-    const cs = ctx.createGain();
-    cs.gain.value = chRatios[t];
-    p.connect(cs);
-    cs.connect(chIn);
+    if (chIn && MASTER_SEND_RATIOS.ch[t] > 0) {
+      const cs = ctx.createGain();
+      cs.gain.value = MASTER_SEND_RATIOS.ch[t];
+      p.connect(cs);
+      cs.connect(chIn);
+      sendChorus[t] = cs;
+    }
 
     tracks[t] = g;
     panners[t] = p;
-    sendReverb[t] = rs;
-    sendDelay[t] = ds;
-    sendChorus[t] = cs;
   }
 
   // Dedicated Studio Keys & Chords audition bus (clean loud studio room send)
   const auditionBus = ctx.createGain();
   auditionBus.gain.value = 1.18;
   auditionBus.connect(dryBus);
-  const auditionRev = ctx.createGain();
-  auditionRev.gain.value = 0.18;
-  auditionBus.connect(auditionRev);
-  auditionRev.connect(revIn);
+  if (revIn) {
+    const auditionRev = ctx.createGain();
+    auditionRev.gain.value = 0.18;
+    auditionBus.connect(auditionRev);
+    auditionRev.connect(revIn);
+  }
 
   // Gentle Ambience Texture Engine (smooth fade-in, subtle level, zero hiss over instruments)
-  const texGain = ctx.createGain();
-  texGain.gain.value = 0;
-  texGain.connect(eqBass);
+  const texGain = enableTexture ? ctx.createGain() : null;
+  if (texGain) {
+    texGain.gain.value = 0;
+    texGain.connect(eqBass);
+  }
   let activeTexNode: { stop: () => void } | null = null;
   let activeTexKind: TextureId = 'none';
 
@@ -304,6 +368,7 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   };
 
   const startTexture = (tex: TextureId) => {
+    if (!texGain) return;
     if (tex === activeTexKind && activeTexNode) return;
     stopTexture();
     activeTexKind = tex;
@@ -401,13 +466,18 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
         spec.arrangementStyle === 'classical');
 
     masterGain.gain.setTargetAtTime(clamp(master, 0, 1) * 1.32, now, 0.025);
-    revOut.gain.setTargetAtTime(isPureAcoustic ? clamp(spec.space * 0.24, 0, 0.11) : spec.space * 0.26, now, 0.04);
-    delOut.gain.setTargetAtTime(isPureAcoustic ? 0 : spec.echo * 0.20, now, 0.04);
-    chOut.gain.setTargetAtTime(isPureAcoustic ? 0 : (spec.width ?? 0.6) * 0.14, now, 0.04);
-
-    const beatSec = 60 / Math.max(40, spec.bpm);
-    delL.delayTime.setTargetAtTime(clamp(beatSec * 0.5, 0.08, 1.2), now, 0.08);
-    delR.delayTime.setTargetAtTime(clamp(beatSec * 0.75, 0.12, 1.6), now, 0.08);
+    if (revOut) {
+      revOut.gain.setTargetAtTime(isPureAcoustic ? clamp(spec.space * 0.24, 0, 0.11) : spec.space * 0.26, now, 0.04);
+    }
+    if (delOut && delL && delR) {
+      delOut.gain.setTargetAtTime(isPureAcoustic ? 0 : spec.echo * 0.20, now, 0.04);
+      const beatSec = 60 / Math.max(40, spec.bpm);
+      delL.delayTime.setTargetAtTime(clamp(beatSec * 0.5, 0.08, 1.2), now, 0.08);
+      delR.delayTime.setTargetAtTime(clamp(beatSec * 0.75, 0.12, 1.6), now, 0.08);
+    }
+    if (chOut) {
+      chOut.gain.setTargetAtTime(isPureAcoustic ? 0 : (spec.width ?? 0.6) * 0.14, now, 0.04);
+    }
 
     const lpHz = 4200 + Math.pow(spec.brightness, 1.2) * 13500;
     toneLP.frequency.setTargetAtTime(lpHz, now, 0.05);
@@ -421,7 +491,9 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     eqMid.gain.setTargetAtTime(clamp(eq.mid, -12, 12), now, 0.03);
     eqTreble.gain.setTargetAtTime(clamp(eq.treble, -12, 12), now, 0.03);
 
-    texGain.gain.setTargetAtTime(spec.texture === 'none' ? 0 : clamp(texLevel, 0, 1) * 0.24, now, 0.08);
+    if (texGain) {
+      texGain.gain.setTargetAtTime(spec.texture === 'none' ? 0 : clamp(texLevel, 0, 1) * 0.24, now, 0.08);
+    }
   };
 
   /** Smooth exponential sidechain ducking with zero step-discontinuity clicks. */

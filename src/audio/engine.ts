@@ -8,7 +8,7 @@ import type {
 import { STYLES, TRACKS } from '../music/styles';
 import { clamp, mtof, swingWarp } from '../music/theory';
 import { playDrumHit, playFxEvent } from './drums';
-import { createMasterGraph, type MasterGraph } from './masterGraph';
+import { createMasterGraph, MASTER_SEND_RATIOS, type MasterGraph } from './masterGraph';
 import { playPatch, startLivePatch, type LiveVoiceHandle } from './patches';
 
 export function midiToTunedFreq(midi: number, tuningCents = 0): number {
@@ -354,13 +354,28 @@ class StudioAudioEngine {
     const style = STYLES[spec.genre];
     const effBpm = spec.bpm * this.playbackRate;
     const stepSec = 60 / (effBpm * 4);
-    const ahead = 0.36;
+    const ahead = 0.48;
+    const maxCatchupLag = 0.08;
     const now = this.ctx.currentTime;
     const targetTracks = this.sessionBuses || this.graph.tracks;
+    let stepsScheduled = 0;
 
-    while (true) {
+    while (stepsScheduled < 12) {
       const stepTime = this.startAudioTime + (this.nextStep - this.startStep) * stepSec;
       if (stepTime > now + ahead) break;
+
+      // If main thread stalled (e.g. during audio/video export), skip missed past steps
+      // rather than piling them all onto `now + 0.01` and clipping the audio bus!
+      if (stepTime < now - maxCatchupLag) {
+        const missed = Math.max(1, Math.floor((now - 0.02 - stepTime) / stepSec));
+        this.nextStep += missed;
+        if (!this.loop && !this.loopSectionRange && this.nextStep >= song.T) {
+          this.finished = true;
+          this.endTime = now + 0.4;
+          break;
+        }
+        continue;
+      }
 
       let wrappedStep: number;
       if (this.loopSectionRange) {
@@ -434,6 +449,7 @@ class StudioAudioEngine {
       }
 
       this.nextStep++;
+      stepsScheduled++;
     }
   }
 }
@@ -448,27 +464,74 @@ export async function renderSongOffline(
   const style = STYLES[spec.genre];
   const sr = 44100;
   const stepSec = 60 / (spec.bpm * 4);
-  const totalSec = song.T * stepSec + 2.5;
+  const anySolo = TRACKS.some((t) => mix[t]?.solo);
+
+  const audibleTracks: TrackId[] = opts.only
+    ? opts.only === 'texture'
+      ? []
+      : [opts.only]
+    : TRACKS.filter((t) => {
+        const m = mix[t];
+        return !m?.mute && (!anySolo || Boolean(m?.solo)) && m.vol > 0.001 && song.tracks[t].length > 0;
+      });
+
+  const isPureAcoustic =
+    !spec.mixModern &&
+    (Boolean(style?.indian) ||
+      spec.arrangementStyle === 'traditional_folk' ||
+      spec.arrangementStyle === 'classical');
+
+  const needReverb = audibleTracks.some((t) => MASTER_SEND_RATIOS.rev[t] > 0) && spec.space > 0.001;
+  const needDelay = !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.del[t] > 0) && spec.echo > 0.001;
+  const needChorus =
+    !isPureAcoustic && audibleTracks.some((t) => MASTER_SEND_RATIOS.ch[t] > 0) && (spec.width ?? 0.6) > 0.001;
+  const needTexture = (!opts.only || opts.only === 'texture') && spec.texture !== 'none' && tex > 0.001;
+
+  const tailSec = needReverb || needDelay ? 2.1 : 0.75;
+  const totalSec = song.T * stepSec + tailSec;
   const off = new OfflineAudioContext(2, Math.ceil(totalSec * sr), sr);
-  const graph = createMasterGraph(off, false);
+  const graph = createMasterGraph(off, false, {
+    neededBuses: {
+      reverb: needReverb,
+      delay: needDelay,
+      chorus: needChorus,
+      texture: needTexture,
+    },
+  });
 
   graph.update({ spec, mix, master, texLevel: tex, eq });
   if (opts.only) {
     for (const t of TRACKS) {
       graph.tracks[t].gain.value = opts.only === t ? clamp(mix[t].vol, 0, 1) * 1.08 : 0;
     }
-    if (opts.only === 'texture') graph.startTexture(spec.texture);
-  } else {
+    if (opts.only === 'texture' && needTexture) graph.startTexture(spec.texture);
+  } else if (needTexture) {
     graph.startTexture(spec.texture);
   }
 
   const kit = spec.kit || style.kit;
   const swP = style.swingP || 2;
+  const tc = spec.tuningCents || 0;
+  const panValues = [-0.45, -0.25, 0, 0.25, 0.45];
 
-  for (const track of TRACKS) {
-    if (opts.only && opts.only !== track) continue;
+  for (const track of audibleTracks) {
     const dst = graph.tracks[track];
-    for (const ev of song.tracks[track]) {
+    const events = song.tracks[track];
+    if (!events.length) continue;
+
+    // Reuse a 5-slot StereoPannerNode pool per track rather than creating 1500+ nodes
+    let panPool: StereoPannerNode[] | null = null;
+    if (track !== 'drums' && track !== 'fx') {
+      panPool = panValues.map((pv) => {
+        const p = off.createStereoPanner();
+        p.pan.value = pv;
+        p.connect(dst);
+        return p;
+      });
+    }
+
+    let evCounter = 0;
+    for (const ev of events) {
       const tPlay = 0.02 + swingWarp(ev.t, spec.swing, swP) * stepSec;
       const durSec = Math.max(0.04, ev.d * stepSec);
       const vel = clamp(ev.v * song.fadeAt(ev.t), 0.12, 0.94);
@@ -483,17 +546,21 @@ export async function renderSongOffline(
       } else {
         const patch = spec.patches[track] || style[track].patch[0];
         let noteDst: AudioNode = dst;
-        if (ev.pan && Math.abs(ev.pan) > 0.02) {
-          const panner = off.createStereoPanner();
-          panner.pan.setValueAtTime(clamp(ev.pan, -0.95, 0.95), tPlay);
-          panner.connect(dst);
-          noteDst = panner;
+        if (panPool && ev.pan && Math.abs(ev.pan) > 0.04) {
+          const idx = clamp(Math.round((ev.pan + 0.5) * 4), 0, 4);
+          noteDst = panPool[idx];
         }
-        const tc = spec.tuningCents || 0;
         playPatch(patch, off, noteDst, midiToTunedFreq(ev.n, tc), tPlay, durSec, vel, {
           from: ev.from ? midiToTunedFreq(ev.from, tc) : undefined,
         });
       }
+
+      if (Engine.playing && (++evCounter % 180 === 0)) {
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
+    }
+    if (Engine.playing) {
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
   }
 
@@ -518,9 +585,11 @@ export async function renderSoloNotesOffline(opts: {
   const sr = 44100;
   const stepSec = 60 / (clamp(bpm, 40, 210) * 4);
   const maxStepEnd = notes.reduce((m, n) => Math.max(m, n.step + n.durSteps), 4);
-  const totalSec = maxStepEnd * stepSec + 2.4;
+  const totalSec = maxStepEnd * stepSec + 2.2;
   const off = new OfflineAudioContext(2, Math.ceil(totalSec * sr), sr);
-  const graph = createMasterGraph(off, false);
+  const graph = createMasterGraph(off, false, {
+    neededBuses: { reverb: true, delay: true, chorus: false, texture: false },
+  });
 
   const soloSpec = {
     bpm,

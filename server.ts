@@ -33,10 +33,10 @@ function isTransientAiError(err: unknown): boolean {
 
 function isQuotaOrOverloadError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|high demand|overloaded/i.test(msg);
+  return /429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|high demand|overloaded|timeout/i.test(msg);
 }
 
-async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetries = 1, timeoutMs = 30000): Promise<T> {
+async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetries = 1, timeoutMs = 24000): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -46,8 +46,10 @@ async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetr
       return await Promise.race([task(attempt), timeoutPromise]);
     } catch (err) {
       lastErr = err;
-      if (attempt < maxRetries && isTransientAiError(err) && !/429|RESOURCE_EXHAUSTED|quota/i.test(String(err))) {
-        const delayMs = 350 + Math.floor(Math.random() * 200);
+      const msg = err instanceof Error ? err.message : String(err || '');
+      // Never double-wait after a full timeout or quota exhaustion — fail over immediately
+      if (attempt < maxRetries && isTransientAiError(err) && !/429|RESOURCE_EXHAUSTED|quota|timeout/i.test(msg)) {
+        const delayMs = 300 + Math.floor(Math.random() * 150);
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
@@ -64,7 +66,7 @@ async function generateWithModelFallback(
   ai: GoogleGenAI,
   buildRequest: (model: string, attempt: number, isLiteFallback: boolean) => Parameters<GoogleGenAI['models']['generateContent']>[0],
   maxRetries = 1,
-  timeoutMs = 28000
+  timeoutMs = 20000
 ): Promise<{ response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>; modelUsed: string }> {
   try {
     const response = await withGeminiRetry(
@@ -75,10 +77,11 @@ async function generateWithModelFallback(
     return { response, modelUsed: PRIMARY_MODEL };
   } catch (primaryErr) {
     if (!isQuotaOrOverloadError(primaryErr)) throw primaryErr;
+    const liteTimeoutMs = Math.min(timeoutMs, 14000);
     const response = await withGeminiRetry(
       (attempt) => ai.models.generateContent(buildRequest(LITE_FALLBACK_MODEL, attempt, true)),
       0,
-      timeoutMs
+      liteTimeoutMs
     );
     return { response, modelUsed: LITE_FALLBACK_MODEL };
   }
@@ -451,30 +454,27 @@ async function startServer() {
   function isSongSearchCandidate(rawPrompt: string): boolean {
     const t = rawPrompt.trim().toLowerCase();
     if (!t) return false;
-    // Pure standalone instrument/kit keywords or comma-separated instrument ensemble lists skip real-song search
-    const pureStandaloneInstr =
-      /^(?:solo\s+)?(?:dhol|damru|damaru|tabla|dholak|mridangam|pakhawaj|nagara|duff|ghatam|kanjira|manjira|khartal|djembe|darbuka|taiko|sitar|bansuri|veena|sarod|santoor|tanpura|shehnai|shenai|harmonium|piano|guitar|violin|cello|flute)(?:\s+(?:solo|only|drum|beat|rhythm|for\s+(?:deep\s+)?(?:and\s+)?mental\s+relaxation|meditation))?$/.test(
+
+    const hasRealSongCue =
+      /\b(song|songs|singer|artist|movie|film|anthem|dakla|lyrics?|cover|soundtrack|ost|bhajan|aarti|kirtan|qawwali|ghazal|gazal|punjabi|hindi|gujarati|bihari|bhojpuri|telugu|malayalam|tamil|marathi|bengali|remix|mashup)\b/.test(
         t
       );
-    if (pureStandaloneInstr) return false;
 
-    const instrTokens = t
-      .replace(/[,;|+/&]+/g, ' ')
+    // Pure instrument / mood / studio style prompts skip external catalog + Google Search roundtrips
+    const studioTokens = t
+      .replace(/[,;|+/&:.!?()-]+/g, ' ')
       .split(/\s+/)
       .filter(Boolean);
-    const instrVocabRe =
-      /^(?:dhol|damru|damaru|damroo|tabla|tabala|dholak|dholaka|mridangam|pakhawaj|nagara|duff|dafli|ghatam|kanjira|manjira|khartal|chimta|djembe|darbuka|taiko|sitar|sitaar|bansuri|veena|sarod|santoor|tanpura|tampura|shehnai|shenai|shehanai|nadaswaram|pungi|shankh|harmonium|harmonioum|shrutibox|sarangi|dilruba|piano|guitar|violin|cello|flute|bass|drums|solo|only|acoustic|traditional|classical|folk|indian|hindustani|carnatic|rhythm|beat|ensemble|with|and|in|the)$/;
-    if (instrTokens.length >= 2 && instrTokens.every((tok) => instrVocabRe.test(tok))) {
+    const studioVocabRe =
+      /^(?:a|an|the|in|on|at|for|with|and|or|to|into|of|by|over|under|from|pure|deep|and|soft|warm|sad|happy|dark|calm|chill|chillhop|dreamy|epic|heroic|romantic|melancholic|melancholy|emotional|peaceful|relaxing|relaxation|meditation|sleep|study|focus|uplifting|energetic|upbeat|bright|smooth|gentle|heavy|fast|slow|moody|mood|vibe|vibes|feel|style|atmosphere|atmospheric|ambient|cinematic|background|music|instrumental|solo|only|duet|trio|quartet|band|orchestra|ensemble|riff|loop|pattern|groove|rhythm|beat|beats|melody|chords|chord|progression|arpeggio|bassline|acoustic|electric|electronic|traditional|classical|folk|indian|hindustani|carnatic|jazz|blues|rock|metal|pop|lofi|synthwave|synth|pad|pads|warmpad|glasspad|lead|bass|drums|percussion|dhol|damru|damaru|damroo|tabla|tabala|dholak|dholaka|mridangam|pakhawaj|nagara|duff|dafli|ghatam|kanjira|manjira|khartal|chimta|djembe|darbuka|taiko|sitar|sitaar|bansuri|veena|sarod|santoor|tanpura|tampura|shehnai|shenai|shehanai|nadaswaram|pungi|shankh|harmonium|harmonioum|shrutibox|sarangi|dilruba|piano|rhodes|wurlitzer|organ|church|pipe|harpsichord|celesta|musicbox|kalimba|marimba|vibraphone|glockenspiel|bell|bells|guitar|nylon|steel|ukulele|banjo|mandolin|harp|violin|fiddle|cello|viola|strings|brass|horn|frenchhorn|trumpet|trombone|sax|saxophone|flute|clarinet|oboe|bassoon|choir|vocal|vocals|rain|vinyl|ocean|wind|waves|noise|no|zero|without|bpm|\d+)$/;
+
+    if (!hasRealSongCue && studioTokens.length >= 1 && studioTokens.every((tok) => studioVocabRe.test(tok))) {
       return false;
     }
 
-    const hasRealSongCue =
-      /\b(song|songs|track|by|of|singer|artist|movie|film|anthem|dakla|lyrics?|cover|theme|soundtrack|ost|bhajan|aarti|kirtan|qawwali|punjabi|hindi|gujarati|bihari|bhojpuri|telugu|malayalam|tamil|marathi|bengali)\b/.test(
-        t
-      );
     const hasExplicitStudioSpec =
       (/\b\d{2,3}\s*bpm\b/.test(t) ||
-        /\b(dorian|lydian|phrygian|mixolydian|rhodes|sub808|reese|arpeggi|chord progression|synthwave|boom-?bap|lo-?fi|ambient|chillhop|neo-?soul|bossa nova|afrobeats|cinematic|raga\s+\w+)\b/.test(
+        /\b(dorian|lydian|phrygian|mixolydian|harmonic minor|pentatonic|rhodes|sub808|reese|arpeggi|chord progression|synthwave|boom-?bap|lo-?fi|ambient|chillhop|neo-?soul|bossa nova|afrobeats|cinematic|raga\s+\w+|no drums|without drums|chord loop)\b/.test(
           t
         )) &&
       !hasRealSongCue;
@@ -522,7 +522,7 @@ async function startServer() {
   }> {
     const cleanedQuery = normalizeSongSearchQuery(rawQuery) || rawQuery.trim();
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2600);
+    const timer = setTimeout(() => ctrl.abort(), 1600);
     const candidates: (CatalogTrackMatch & { year?: string; deezerId?: number })[] = [];
 
     try {
@@ -602,7 +602,7 @@ async function startServer() {
       if (topDeezer?.deezerId) {
         try {
           const trCtrl = new AbortController();
-          const trTimer = setTimeout(() => trCtrl.abort(), 1100);
+          const trTimer = setTimeout(() => trCtrl.abort(), 700);
           try {
             const trResp = await fetch(`https://api.deezer.com/track/${topDeezer.deezerId}`, {
               signal: trCtrl.signal,
@@ -712,7 +712,7 @@ Provide a concise, deeply accurate musical breakdown covering:
           },
         }),
         0,
-        16000
+        10500
       );
 
       const text = (searchResp.text ?? '').trim();
@@ -779,8 +779,8 @@ Provide a concise, deeply accurate musical breakdown covering:
       }
 
       const modeInstruction = mixModern
-        ? 'ARRANGEMENT MODE: MIX MODERN — Keep the user’s exact featured instrument(s)/song melody/scale/motif authentic, and blend tasteful modern studio drums, warm bass, and harmonic backing around it.'
-        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Match the true sound of the request:\n   * If it is a REAL-WORLD MODERN SONG (Punjabi/Hindi/Telugu/Malayalam/Bhojpuri/Gujarati/English pop, rap, hip-hop, tropical house, R&B, film dance track like Blue Eyes, Brown Rang, Fine Shyt, Sirra/Siarra, Passionfruit, Baby), use its REAL modern studio production (`arrangementAuthenticity: "modern_song"`, real pop/trap/house/boombap genre, 808/synth/piano/guitar patches, modern beat)—NEVER force Sitar/Tanpura/Tabla onto a modern pop/rap track!\n   * If it is a TRADITIONAL FOLK / DEVOTIONAL / CLASSICAL / SOLO CULTURAL DRUM piece (e.g. Gujarati "dakla", "garba", "dhol", "damru", "tabla", "bhajan", "raga yaman", "sitar relaxation"), keep it 100% pure cultural/acoustic (`arrangementAuthenticity: "traditional_folk"` or `"classical"`) with zero unrequested Western EDM synths.';
+        ? 'ARRANGEMENT MODE: MIX INSTRUMENTS — Keep the user’s exact featured instrument(s)/song melody/scale/motif authentic, and blend tasteful drums, bass, chords, and backing instruments around it.'
+        : 'ARRANGEMENT MODE: PURE INSTRUMENT / ORIGINAL ONLY — Match the exact scope requested:\n   * If the user writes ONLY instrument name(s) without band/genre/beat/raga-drone cues (e.g. "sitar", "piano", "bansuri", "flute", "violin", "electric guitar", "trumpet", "harmonium"), keep it 100% PURE to ONLY those requested instrument(s): set `drums: false` (unless a drum is requested), do NOT add tanpura/tabla/bass/warmpad/strings, and set `sectionOverrides` unrequested tracks to `false`!\n   * If it is a REAL-WORLD MODERN SONG (Punjabi/Hindi/Telugu/Malayalam/Bhojpuri/Gujarati/English pop, rap, hip-hop, tropical house, R&B, film dance track like Blue Eyes, Brown Rang, Fine Shyt, Sirra/Siarra, Passionfruit, Baby), use its REAL modern studio production (`arrangementAuthenticity: "modern_song"`, real pop/trap/house/boombap genre, 808/synth/piano/guitar patches, modern beat)—NEVER force Sitar/Tanpura/Tabla onto a modern pop/rap track!\n   * If it is a TRADITIONAL FOLK / DEVOTIONAL / CLASSICAL / SOLO CULTURAL DRUM piece (e.g. Gujarati "dakla", "garba", "dhol", "damru", "tabla", "bhajan", "raga yaman", "sitar relaxation"), keep it 100% pure cultural/acoustic (`arrangementAuthenticity: "traditional_folk"` or `"classical"`) with zero unrequested Western EDM synths.';
 
       const systemInstruction = `You are the Master Music Producer & Transcriber for Tonewright, an interactive multi-track Web Audio studio.
 Your highest priority is 100% SONG & PROMPT FIDELITY—whatever real song, singer, language, folk tradition, instrument, or atmosphere the user writes MUST be reproduced authentically.
@@ -793,10 +793,11 @@ Strict fidelity rules:
    - MUST transcribe the song's actual recognizable vocal/hook melody pitch-by-pitch into \`exactMelody\` (24 to 96 notes spanning 8-16 bars at 16 steps/bar, exact scientific pitch names like "D4", "F#4", "Bb3", "Eb5", accurate \`step\` timing, \`durSteps\`, \`vel\`) and bar-by-bar chords into \`exactChords\`!
    - Also write \`verseLeadPhrase\` and \`chorusLeadPhrase\` matching the song's contour, plus \`customDrumPattern\`, \`bassPattern16\`, and \`chordPattern16\` tailored to that exact song's beat pocket!
    - Summarize the song's hook theme, lyrics emotion, and rhythmic syllable cadence concisely in \`lyricConcept\`.
-2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "dhol", "damru", "tabla", "dholak", "nagara", "solo violin", "sitar relaxation"):
+2. SPECIFIC PERCUSSION OR PURE INSTRUMENT SPOTLIGHT FOCUS (e.g. "dhol", "damru", "tabla", "sitar", "bansuri", "piano", "violin", "flute and harp", "electric guitar", "violin and cello"):
    - If the user asks for ANY standalone drum such as "dhol", "tabla", "dholak", "nagara", or "damru" without naming melodic instruments, set \`kit\` to that drum (e.g. \`"dhol"\`), set \`drums: true\`, write an authentic idiomatic \`customDrumPattern\`, use an authentic festive/traditional BPM (e.g. 116 BPM for dhol, 104 BPM for damru), give a natural authentic title (like "Punjabi Dhol" or "Dhol Rhythm"—NEVER "Velvet..."!), and mute unrelated chords/bass/pad/arp/lead via \`sectionOverrides\`!
+   - If the user asks ONLY for specific melodic instruments WITHOUT band/genre/beat/raga-drone cues (e.g., "sitar", "piano", "bansuri", "sad flute", "harp and cello", "electric guitar", "trumpet") and Mix Instruments is OFF, spotlight ONLY the requested track(s) across \`sectionOverrides\`, set \`drums: false\`, and set all unrequested tracks (bass/pad/arp/chords) to \`false\` so zero unrequested instruments bleed in!
    - For Gujarati "dakla": treat it as authentic Gujarati Navratri folk (\`genre: "hindustani"\`, \`kit: "damru"\` or \`"dhol"\`, energetic 4/4 or 6/8 folk percussion, \`shehnai\` / \`vocalhum\` traditional chant melody + \`exactMelody\`, \`arrangementAuthenticity: "traditional_folk"\`).
-3. INSTRUMENT PRECISION: Choose the exact requested instruments cleanly across \`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`. When the prompt names specific Indian or acoustic instruments (e.g. "dhol, harmonium, damru, shehnai, tabla, tanpura, sitar"), use ONLY those requested timbres (NEVER substitute bansuri or "Velvet Dusk" clichés!) and give an authentic cultural/instrument title. Otherwise, never default lazily to piano unless the song genuinely features piano!
+3. INSTRUMENT & MUSICAL BACKING PRECISION: Choose the exact requested instruments cleanly across \`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`. When the prompt names specific Indian or acoustic instruments (e.g. "dhol, harmonium, damru, shehnai, tabla, tanpura, sitar"), use ONLY those requested timbres (NEVER substitute bansuri or "Velvet Dusk" clichés!) and give an authentic cultural/instrument title. Craft distinct, prompt-tailored \`progression\`, \`bridgeProgression\`, \`chordBars\`, \`bassPattern16\`, \`chordPattern16\`, and \`arpPattern16\` for every prompt so no two prompts share the same generic musical background. Never default lazily to piano or warmpad unless the prompt/song genuinely calls for them!
 4. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind"). Set \`texture: "none"\` unless the user asks for rain, wind, ocean, or vinyl crackle (or a real lo-fi track genuinely calls for soft vinyl warmth).
 5. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 24—never muddy/distorted) and \`brightness\` between 62 and 86 so notes flow silky, warm, and crystal clear.
 6. Song length target is ${bars} bars.`;
@@ -815,7 +816,7 @@ Compile the complete structured JSON arrangement for Tonewright now.`
 
       const { response, modelUsed } = await generateWithModelFallback(
         ai,
-        (model, attempt, isLite) => ({
+        (model, _attempt, isLite) => ({
           model,
           contents: userContents,
           config: {
@@ -826,13 +827,13 @@ Compile the complete structured JSON arrangement for Tonewright now.`
               ? {}
               : {
                   thinkingConfig: {
-                    thinkingLevel: attempt === 0 && songResearch ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+                    thinkingLevel: ThinkingLevel.LOW,
                   },
                 }),
           },
         }),
-        1,
-        24000
+        0,
+        18000
       );
 
       const rawText = (response.text ?? '').trim();
@@ -1038,7 +1039,7 @@ ${videoMetaText ? `\nVideo duration/dimensions metadata:\n${videoMetaText}` : ''
       const ai = getAiClient();
       const { response, modelUsed } = await generateWithModelFallback(
         ai,
-        (model, attempt, isLite) => ({
+        (model, _attempt, isLite) => ({
           model,
           contents: { parts },
           config: {
@@ -1051,13 +1052,13 @@ Return strict JSON adhering to the schema. Ensure every patch ID matches the sch
               ? {}
               : {
                   thinkingConfig: {
-                    thinkingLevel: attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+                    thinkingLevel: ThinkingLevel.LOW,
                   },
                 }),
           },
         }),
-        1,
-        28000
+        0,
+        22000
       );
 
       const rawText = (response.text ?? '').trim();

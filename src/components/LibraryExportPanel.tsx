@@ -1,7 +1,19 @@
 import { useRef, useState } from 'react';
-import { ClipboardPaste, Copy, Download, FileCode, FolderOpen, Music, Trash2, Upload } from 'lucide-react';
+import {
+  Activity,
+  AudioLines,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileCode,
+  FolderOpen,
+  Music,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { ClipboardPasteAssist } from './ClipboardPasteAssist';
 import { STYLES } from '../music/styles';
+import type { DownloadMediaMode } from '../music/visualizerExport';
 import type { LibraryEntry } from '../types/music';
 import { readClipboardText } from '../utils/clipboard';
 
@@ -9,7 +21,9 @@ interface LibraryExportPanelProps {
   library: LibraryEntry[];
   shareCodeInput: string;
   includeStems: boolean;
+  downloadMode: DownloadMediaMode;
   exporting: boolean;
+  exportProgressPct: number;
   exportHint: string;
   onChangeShareCodeInput: (val: string) => void;
   onCopyShareCode: () => void;
@@ -17,8 +31,9 @@ interface LibraryExportPanelProps {
   onOpenLibraryItem: (entry: LibraryEntry) => void;
   onDeleteLibraryItem: (id: string) => void;
   onToggleIncludeStems: (val: boolean) => void;
+  onChangeDownloadMode: (mode: DownloadMediaMode) => void;
   onExportZip: () => void;
-  onExportWav: () => void;
+  onExportSelected: (mode?: DownloadMediaMode) => void;
   onExportJson: () => void;
 }
 
@@ -26,7 +41,9 @@ export function LibraryExportPanel({
   library,
   shareCodeInput,
   includeStems,
+  downloadMode,
   exporting,
+  exportProgressPct,
   exportHint,
   onChangeShareCodeInput,
   onCopyShareCode,
@@ -34,8 +51,9 @@ export function LibraryExportPanel({
   onOpenLibraryItem,
   onDeleteLibraryItem,
   onToggleIncludeStems,
+  onChangeDownloadMode,
   onExportZip,
-  onExportWav,
+  onExportSelected,
   onExportJson,
 }: LibraryExportPanelProps) {
   const [pasteAssistOpen, setPasteAssistOpen] = useState(false);
@@ -56,6 +74,14 @@ export function LibraryExportPanel({
     setPasteInternalFallback(res.internalFallback);
     setPasteAssistOpen(true);
   };
+
+  const primaryButtonLabel = exporting
+    ? `Rendering${exportProgressPct > 0 ? ` ${exportProgressPct}%` : '...'}`
+    : downloadMode === 'spectrum'
+      ? 'Download With Spectrum (.webm)'
+      : downloadMode === 'oscilloscope'
+        ? 'Download With Oscilloscope (.webm)'
+        : 'Download Only Audio (.wav)';
 
   return (
     <section
@@ -188,10 +214,48 @@ export function LibraryExportPanel({
             />
           </div>
 
-          <div className="pt-2 border-t border-[var(--tw-line)] space-y-2.5">
-            <p className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-muted)]">
-              Studio Export
-            </p>
+          <div className="pt-2 border-t border-[var(--tw-line)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-muted)]">
+                Studio Export
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="Download format"
+                data-testid="download-mode-selector"
+                className="inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--tw-bg)] border border-[var(--tw-line)]"
+              >
+                {(
+                  [
+                    { id: 'audio', label: 'Only Audio', icon: Music },
+                    { id: 'spectrum', label: 'With Spectrum', icon: AudioLines },
+                    { id: 'oscilloscope', label: 'With Oscilloscope', icon: Activity },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = downloadMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={exporting}
+                      onClick={() => onChangeDownloadMode(opt.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                          : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <label className="inline-flex items-center gap-2 text-xs text-[var(--tw-fg2)] cursor-pointer">
               <input
                 type="checkbox"
@@ -204,12 +268,19 @@ export function LibraryExportPanel({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                data-testid="export-primary-btn"
                 disabled={exporting}
-                onClick={onExportWav}
+                onClick={() => onExportSelected(downloadMode)}
                 className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--tw-accent)] text-[var(--tw-accent-ink)] text-xs font-bold hover:brightness-105 disabled:opacity-50 whitespace-nowrap"
               >
-                <Music className="w-3.5 h-3.5" />
-                {exporting ? 'Rendering...' : 'Download Stereo WAV'}
+                {downloadMode === 'spectrum' ? (
+                  <AudioLines className="w-3.5 h-3.5" />
+                ) : downloadMode === 'oscilloscope' ? (
+                  <Activity className="w-3.5 h-3.5" />
+                ) : (
+                  <Music className="w-3.5 h-3.5" />
+                )}
+                {primaryButtonLabel}
               </button>
               <button
                 type="button"

@@ -95,7 +95,13 @@ const SEMITONE_TO_QWERTY: Record<number, string> = {
 const BLACK_SEMITONES = new Set([1, 3, 6, 8, 10]);
 
 function triggerBlobDownload(bytes: Uint8Array, mime: string, filename: string) {
-  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
+  const part: ArrayBuffer =
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+      ? bytes.buffer
+      : new Uint8Array(bytes).buffer;
+  const blob = new Blob([part], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

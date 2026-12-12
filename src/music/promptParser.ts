@@ -38,7 +38,7 @@ import {
 const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
   neosoul: [
     [/neo-?soul|r&b|rnb|soulful groove|j ?dilla soul|erykah|robert glasper/, 7],
-    [/rhodes|pocket drums|vocal hum|brass swell|lush chord/, 2.5],
+    [/rhodes|pocket drums|vocal hum|brass swell|lush chord|\bfunk(?:y)?\b|slap bass|clavinet/, 2.5],
   ],
   lofi: [
     [/lo-?fi|chillhop|jazz-?hop/, 5],
@@ -56,12 +56,12 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
   ],
   techno: [
     [/techno/, 6],
-    [/warehouse|berlin|industrial|rave\b/, 3],
-    [/hypnotic|minimal|underground/, 2],
+    [/warehouse|berlin|industrial|rave\b|acid\b|303\b|ebm\b/, 3],
+    [/hypnotic|minimal|underground|darkwave/, 2],
   ],
   synthwave: [
     [/synth-?wave|retro-?wave|outrun|vapor-?wave/, 6],
-    [/\b80'?s\b|eighties|neon|miami|cyberpunk/, 3],
+    [/\b80'?s\b|eighties|neon|miami|cyberpunk|sci-?fi|futurist/, 3],
     [/night drive|nightdrive|night-drive|blade runner|stranger things|retro/, 3],
   ],
   ambient: [
@@ -76,7 +76,7 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
     [/national anthem|state anthem|patriotic|ceremonial|jana gana mana|vande mataram/, 9.5],
     [/epic|heroic|triumph|battle|saga|adventure|fantasy|dragon/, 3],
     [/zimmer|soundtrack|score\b/, 4],
-    [/dramatic|suspense|tension|medieval|war\b|legend/, 2],
+    [/dramatic|suspense|tension|medieval|war\b|legend|horror|thriller/, 2],
   ],
   jazz: [
     [/jazz|bebop|swing\b|waltz/, 6],
@@ -106,7 +106,7 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
     [/liquid|breakbeat|174/, 3],
   ],
   pop: [
-    [/\bpop\b|dance-?pop|k-?pop|kpop|indie pop|synth pop|punjabi pop|hindi pop|urban pop/, 5],
+    [/\bpop\b|dance-?pop|k-?pop|kpop|indie pop|synth pop|punjabi pop|hindi pop|urban pop|\brock\b|indie/, 5],
     [/catchy|radio|sing-?along|pop anthem|feel-?good|punjabi song|hindi song|bollywood song|telugu song|malayalam song|bhojpuri song|gujarati song/, 3],
     [/upbeat|happy|bright|sunny|cheerful/, 1.2],
   ],
@@ -115,9 +115,9 @@ const GENRE_WORDS: Record<GenreId, [RegExp, number][]> = {
     [/video game|retro game|game ?boy|\bnes\b|arcade|boss fight|platformer|pixel|nintendo/, 4],
   ],
   classical: [
-    [/classical|sonata|baroque|nocturne|etude|concerto|minuet|symphon|chamber/, 6],
+    [/classical|sonata|baroque|nocturne|etude|concerto|minuet|symphon|chamber|requiem/, 6],
     [/bach|mozart|chopin|beethoven|debussy|satie|liszt|vivaldi|schubert/, 5],
-    [/solo piano|string quartet|romantic era|piano ballad|ballad|acoustic ballad|lullaby|hymn|choral/, 3.8],
+    [/solo piano|string quartet|romantic era|piano ballad|ballad|acoustic ballad|lullaby|hymn|choral|cathedral/, 3.8],
     [/\bcello\b|\bviolin\b|\bviola\b|harpsichord|pipe organ|cathedral organ|acoustic guitar|classical guitar|spanish guitar|flamenco|\boboe\b|clarinet|french horn|pan ?flute|didgeridoo|\boud\b|guzheng|\bkoto\b|\berhu\b|\bpipa\b/, 3.2],
   ],
   trance: [
@@ -154,7 +154,7 @@ const RAGA_SCALES: [RegExp, ScaleId][] = [
 const KIT_WORDS: [RegExp, string][] = [
   [/dakla|daklu|daklaa|damru|damroo|damaru|dugdugi|shiva drum|idakka|edakka|udukai|hurka|timila|\bdhak\b|budbudke/, 'damru'],
   [/nagara|nakkara|bheri|tamak|tasha|chaughada|mizhavu|kudamuzha/, 'nagara'],
-  [/\bduff\b|dafli|\bchang\b|halgi|\bparai\b|thappu|ghumot/, 'duff'],
+  [/\bduff\b|dafli|\bchang\b|halgi|\bparai\b|thappu|ghumot|bodhr[aá]n|bendir|tambourine|frame drum|shaman drum/, 'duff'],
   [/\bdhol\b|chenda|chande|maddalam|tavil|\bkhol\b|mardala|dappu|dollu/, 'dhol'],
   [/taba?la|\bbayan\b|\bdayan\b|teental|teen ?taal|tintal/, 'tabla'],
   [/pakhawaj|pakhavaj/, 'pakhawaj'],
@@ -163,10 +163,10 @@ const KIT_WORDS: [RegExp, string][] = [
   [/ghatam|\bghada\b|matki|\bnooth\b|jhunjhuna/, 'ghatam'],
   [/kanjira|ganjira|khanjari/, 'kanjira'],
   [/manjira|manjeera|jhanjh?|elathalam|ghungroo|nupur|chilanka|semakkalam|finger cymbals/, 'manjira'],
-  [/khartal|kartal|chimta|tokka|kirla|karges|katho/, 'khartal'],
-  [/djembe|talking drum|\bbata\b|bodhran|frame drum|cajon/, 'djembe'],
+  [/khartal|kartal|chimta|castanets|slit drum|tokka|kirla|karges|katho/, 'khartal'],
+  [/djembe|talking drum|\bbata\b/, 'djembe'],
   [/darbuka|doumbek|tombak|\briq\b|\bdaf\b/, 'darbuka'],
-  [/conga|bongo|clave|timbale|maraca|guira|latin percussion/, 'latin'],
+  [/conga|bongo|clave|timbale|maraca|cabasa|shekere|rainstick|guiro|guira|caj[oó]n|surdo|pandeiro|tambora|latin percussion/, 'latin'],
   [/gamelan|kendang|gong ageng|bonang/, 'gamelan'],
   [/timpani|orchestral drums|kettledrum/, 'timpani'],
   [/taiko|odaiko/, 'taiko'],
@@ -186,16 +186,21 @@ const MOOD_WORDS: Record<string, RegExp> = {
   funky: /funk|groov|swagger|bounc|disco|slap|pocket/,
 };
 
-const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | 'lead', string>>][] = [
+type LayerSlot = 'bass' | 'chords' | 'pad' | 'arp' | 'lead';
+
+const INSTR_WORDS: [RegExp, Partial<Record<LayerSlot, string>>][] = [
   // Indian classical, folk & adapted instruments (Tantu, Sushir, Ghana)
   [/\bsurbahar\b/, { lead: 'surbahar', bass: 'surbahar' }],
   [/rudra ?veena|vichitra ?veena|\bbin\b/, { bass: 'rudraveena', lead: 'veena' }],
-  [/saraswati ?veena|chitravina|gotuvadyam|gottuvadyam|swarbat|surshringar|\b(veena|vina)\b/, { lead: 'veena' }],
+  [/swarbat|surshringar/, { lead: 'sarod' }],
+  [/saraswati ?veena|chitravina|gotuvadyam|gottuvadyam|\b(veena|vina)\b/, { lead: 'veena' }],
   [/mohan ?veena|chaturangui|pedal steel|lap steel/, { lead: 'pedalsteel', chords: 'pedalsteel' }],
   [/\bsitaa?r\b/, { lead: 'sitar', chords: 'sitar', arp: 'sitar' }],
   [/\bsarod\b/, { lead: 'sarod', chords: 'sarod' }],
-  [/santoor|santur|kashtha ?tarang|gettuvadyam|cimbalom|hammered dulcimer|yangqin|dulcimer|kantele|gusli|bandura/, { lead: 'santoor', chords: 'santoor' }],
-  [/swarmandal|surmandal|swar ?mandal|\bqanun\b/, { chords: 'swarmandal', arp: 'swarmandal' }],
+  [/cimbalom|hammered dulcimer|yangqin|zither|autoharp|psaltery/, { lead: 'cimbalom', chords: 'cimbalom', arp: 'cimbalom' }],
+  [/santoor|santur|gettuvadyam|dulcimer|kantele|gusli|bandura/, { lead: 'santoor', chords: 'santoor' }],
+  [/\bqanun\b/, { chords: 'qanun', arp: 'qanun', lead: 'qanun' }],
+  [/swarmandal|surmandal|swar ?mandal/, { chords: 'swarmandal', arp: 'swarmandal' }],
   [/tanpura|tampura|tambura|tamboura|\bottu\b/, { arp: 'tanpura' }],
   [/ravanahatha|\bpena\b|kamaicha|sarinda|chikara|banam|pulluvan veena/, { lead: 'ravanahatha', pad: 'ravanahatha' }],
   [/sarangi/, { lead: 'sarangi' }],
@@ -215,28 +220,33 @@ const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | '
   [/shruti ?box|surpeti/, { pad: 'shrutibox' }],
   [/jal ?tarang|jaltarang|kanch ?tarang/, { arp: 'jaltarang', lead: 'jaltarang' }],
   [/morsing|morchang|jaw harp|jew'?s harp|gogona/, { arp: 'morsing', lead: 'morsing' }],
-  [/berimbau|uhadi|umrhubhe|\bvillu\b/, { arp: 'berimbau', lead: 'berimbau' }],
-  [/ghanta|temple bell|tubular bells?|carillon/, { arp: 'ghanta', lead: 'ghanta' }],
+  [/berimbau|uhadi|umrhubhe|\bvillu\b/, { lead: 'berimbau', arp: 'berimbau' }],
+  [/tubular bells?|carillon|church bell|bianzhong|tam-?tam/, { arp: 'tubularbells', lead: 'tubularbells' }],
+  [/ghanta|temple bell/, { arp: 'ghanta', lead: 'ghanta' }],
   [/\bbouzouki\b/, { lead: 'bouzouki', chords: 'bouzouki', arp: 'bouzouki' }],
   [/mandolin|mandola|mandocello/, { lead: 'mandolin', chords: 'mandolin' }],
 
-  // Global Hornbostel–Sachs & Studio synthesis families
+  // Global Hornbostel–Sachs & Studio synthesis families (longer compounds before generics)
   [/\bfm ?keys?\b|\bdx7\b|80'?s ?e-?piano|digital ?epiano|bell ?epiano/, { chords: 'fmkeys', lead: 'fmkeys' }],
-  [/\bfelt(?:ed)? ?piano\b|\bsoft ?piano\b|\bmute ?piano\b/, { chords: 'feltpiano', lead: 'feltpiano' }],
+  [/\bfelt(?:ed)?(?:[\s-]+(?:lo-?fi|upright|soft|muted))*[\s-]+piano\b|\bsoft ?piano\b|\bmute ?piano\b|\bfeltpiano\b/, { chords: 'feltpiano', lead: 'feltpiano' }],
   [/\blog ?drum\b|amapiano/, { bass: 'logdrum' }],
-  [/\bfm ?bass\b|lately bass|solid bass|80'?s synth bass/, { bass: 'fmbass' }],
-  [/\bslap ?bass\b|funk bass|popping bass/, { bass: 'slapbass' }],
+  [/\bfm\s+(?:house\s+)?bass\b|lately bass|solid bass|80'?s synth bass|\bfmbass\b/, { bass: 'fmbass' }],
+  [/\bslap(?:\s*(?:&|and)\s*pop)?\s*bass\b|funk bass|popping bass|\bslapbass\b/, { bass: 'slapbass' }],
   [/\bmoog\b|minimoog|analog ?mono ?bass|sub ?moog/, { bass: 'moogbass' }],
+  [/synth(?:esizer)?[- ]?bass|bass[- ]?synth/, { bass: 'pluckbass' }],
   [/\bbrass ?hit\b|brass ?stabs?|horn ?section|punjabi ?brass|mariachi brass/, { lead: 'brasshit', chords: 'brasshit' }],
-  [/tropical ?pluck|marimba ?pluck|house ?pluck|plucksaw/, { chords: 'plucksaw', arp: 'plucksaw', lead: 'plucksaw' }],
+  [/tropical\s+(?:marimba[- ]?saw\s+)?pluck|marimba[- ]?(?:saw|pluck)|house ?pluck|\bplucksaw\b/, { chords: 'plucksaw', arp: 'plucksaw', lead: 'plucksaw' }],
   [/vocal ?chop|chopped ?vocal|vox ?chop|pitched ?vocal/, { lead: 'voxchop' }],
   [/g-?funk ?whistle|whistle ?lead|\bwhistl(?:e|ing)\b/, { lead: 'whistlelead' }],
   [/celesta ?pad|shimmer ?pad|angelic ?pad|fairy ?pad/, { pad: 'celestapad' }],
+  [/warm (?:analog )?pad|analog pad|lush pad|\bwarmpad\b/, { pad: 'warmpad' }],
+  [/(?:crystal )?(?:fm|glass) ?pad|\bglasspad\b/, { pad: 'glasspad' }],
   [/electric piano|rhodes|wurli\w*|e-?piano/, { chords: 'epiano', lead: 'epiano' }],
   [/clavinet/, { chords: 'clavinet', lead: 'clavinet' }],
   [/mellotron/, { pad: 'mellotron', chords: 'mellotron', lead: 'mellotron' }],
   [/theremin|ondes martenot/, { lead: 'theremin' }],
   [/keytar/, { lead: 'keytar' }],
+  [/kazoo|mirliton/, { lead: 'kazoo' }],
   [/toy piano|dulcitone/, { arp: 'toypiano', lead: 'toypiano' }],
   [/pipe organ|cathedral organ|church organ|theatre organ/, { pad: 'pipeorgan', chords: 'pipeorgan', lead: 'pipeorgan' }],
   [/harpsichord|clavichord|spinet|virginal/, { chords: 'harpsichord', arp: 'harpsichord', lead: 'harpsichord' }],
@@ -248,11 +258,11 @@ const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | '
   [/didgeridoo|alphorn|shofar|dungchen/, { bass: 'didgeridoo', lead: 'didgeridoo' }],
   [/bass guitar|electric bass|guitarr[oó]n/, { bass: 'bassguitar' }],
   [/distort(?:ed)? ?guitar|overdriv(?:en)? ?guitar|rock ?guitar|metal ?guitar|power ?chords?|heavy ?guitar/, { lead: 'distguitar', chords: 'distguitar' }],
-  [/muted ?guitar|funk ?guitar|palm[- ]muted|nile rodgers|chik guitar/, { chords: 'mutedguitar', arp: 'mutedguitar' }],
+  [/muted ?guitar|funk ?guitar|palm[- ]muted|nile rodgers|chik guitar/, { chords: 'mutedguitar', arp: 'mutedguitar', lead: 'mutedguitar' }],
   [/jazz ?guitar|archtop|hollow[- ]body/, { lead: 'jazzguitar', chords: 'jazzguitar' }],
   [/electric guitar|strat|telecaster|guitar solo/, { lead: 'electricguitar', chords: 'electricguitar' }],
-  [/nylon|classical guitar|spanish guitar|flamenco guitar|flamenco/, { chords: 'nylon', arp: 'nylon', lead: 'nylon' }],
-  [/acoustic guitar|steel guitar|12-?string|folk guitar/, { chords: 'acousticguitar', arp: 'acousticguitar', lead: 'acousticguitar' }],
+  [/nylon|classical guitar|spanish guitar|flamenco guitar|flamenco|\blute\b|theorbo|archlute/, { chords: 'nylon', arp: 'nylon', lead: 'nylon' }],
+  [/acoustic (?:steel )?guitar|steel guitar|12-?string|folk guitar/, { chords: 'acousticguitar', arp: 'acousticguitar', lead: 'acousticguitar' }],
   [/\bguitar\b/, { chords: 'acousticguitar', arp: 'acousticguitar', lead: 'acousticguitar' }],
   [/charango|cuatro|\btres\b|vihuela/, { chords: 'charango', arp: 'charango', lead: 'charango' }],
   [/ukulele|cavaquinho|timple/, { chords: 'ukulele', arp: 'ukulele', lead: 'ukulele' }],
@@ -261,15 +271,16 @@ const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | '
   [/\boud\b|lavta/, { lead: 'oud', chords: 'oud', arp: 'oud' }],
   [/\bkora\b|ngoni|xalam|kontigi|gunbri|begena|krar|nyatiti/, { arp: 'kora', chords: 'kora', lead: 'kora' }],
   [/\bkoto\b/, { arp: 'koto', lead: 'koto', chords: 'koto' }],
-  [/guzheng|gayageum|dan tranh|zither|autoharp|kacapi/, { arp: 'guzheng', lead: 'guzheng', chords: 'guzheng' }],
+  [/guzheng|gayageum|dan tranh|kacapi/, { arp: 'guzheng', lead: 'guzheng', chords: 'guzheng' }],
   [/\bpipa\b|shamisen|\bbiwa\b|ruan|yueqin|sanxian|liuqin|sanshin|sapeh|kudyapi/, { lead: 'pipa', arp: 'pipa' }],
   [/\berhu\b|morin khuur|nyckelharpa|hardanger|hurdy[- ]gurdy|kamancheh|rebab/, { lead: 'erhu', pad: 'erhu' }],
   [/\bcello\b|violoncello|contrabass|viola da gamba/, { bass: 'cello', pad: 'cello', lead: 'cello' }],
   [/carnatic violin|\bviolin\b|\bviola\b|fiddle/, { lead: 'violin', pad: 'violin' }],
-  [/xylophone/, { arp: 'xylophone', lead: 'xylophone' }],
+  [/xylophone|kashtha ?tarang/, { arp: 'xylophone', lead: 'xylophone' }],
   [/marimba|balafon|gyil/, { arp: 'marimba', lead: 'marimba', chords: 'marimba' }],
   [/glockenspiel|glock\w*|crotales/, { arp: 'glockenspiel', lead: 'glockenspiel' }],
-  [/vibraphone|vibes\b|celesta|music box/, { lead: 'vibraphone', arp: 'vibraphone', chords: 'vibraphone' }],
+  [/\bcelesta\b/, { lead: 'celesta', arp: 'celesta', chords: 'celesta' }],
+  [/vibraphone|vibes\b|music box/, { lead: 'vibraphone', arp: 'vibraphone', chords: 'vibraphone' }],
   [/steelpan|steel drum|caribbean pan|calypso pan/, { arp: 'steelpan', lead: 'steelpan', chords: 'steelpan' }],
   [/handpan|hang drum|tongue drum/, { arp: 'handpan', lead: 'handpan', chords: 'handpan' }],
   [/glass harmonica|musical saw/, { pad: 'glassharmonica', lead: 'glassharmonica' }],
@@ -291,21 +302,78 @@ const INSTR_WORDS: [RegExp, Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | '
   [/saxophone|\bsax\b|tenor sax|alto sax|baritone sax|soprano sax/, { lead: 'sax' }],
   [/\bflute\b/, { lead: 'flute' }],
   [/kalimba|mbira|thumb piano|sansula/, { arp: 'kalimba', lead: 'kalimba' }],
-  [/\bpiano\b|\bkeys\b|keyboard|grand piano/, { chords: 'piano', lead: 'piano' }],
+  [/upright piano|concert grand piano|grand piano|fortepiano|\bpiano\b|\bkeys\b|keyboard/, { chords: 'piano', lead: 'piano' }],
   [/\borgan\b|hammond/, { chords: 'organ' }],
-  [/\bharp\b|lyre|theorbo|archlute/, { arp: 'harp' }],
+  [/\bharp\b|lyre/, { arp: 'harp' }],
   [/\bstrings?\b|orchestr\w*/, { pad: 'strings', chords: 'strings' }],
   [/\bbells?\b|chime\w*/, { lead: 'bell', arp: 'bell' }],
   [/\bbrass\b|\bhorns?\b/, { pad: 'strings', lead: 'brass', chords: 'brass' }],
-  [/hum(ming)?|vocal hum|wordless vocal/, { lead: 'vocalhum', pad: 'choir' }],
-  [/choir|vocal\w*|voices?\b|chant\w*|angelic|choral/, { pad: 'choir' }],
-  [/\bsynths?\b|analog|\bsaws?\b/, { lead: 'sawlead' }],
+  [/hum(?:ming)?|vocal hum|wordless vocal|singing|singer|\bvocals?\b|\bvoices?\b/, { lead: 'vocalhum', pad: 'choir' }],
+  [/choir|chant\w*|angelic|choral/, { pad: 'choir' }],
+  [/supersaw|trance poly synth/, { chords: 'supersaw', lead: 'supersaw' }],
+  [/square ?lead|square wave|\bewi\b/, { lead: 'squarelead' }],
+  [/\bsynth(?:esizer)?s?\b|analog|\bsaws?\b/, { lead: 'sawlead' }],
   [/fretless/, { bass: 'fretless' }],
   [/\b808s?\b|sub[- ]?bass|bass[- ]?heavy|heavy bass|deep bass|booming/, { bass: 'sub808' }],
   [/reese|wobbl\w+|growl\w*/, { bass: 'reese' }],
-  [/upright|double bass|walking bass|acoustic bass/, { bass: 'upright' }],
+  [/upright(?: bass)?|double bass|walking bass|acoustic bass/, { bass: 'upright' }],
   [/\bacid\b|\b303\b/, { bass: 'acid', lead: 'acid' }],
 ];
+
+function normalizeInstrText(t: string): string {
+  return t.toLowerCase().replace(/rudra[ -]?veena|\bbin\b/g, 'rudraveena');
+}
+
+interface SpanMatch<T> {
+  start: number;
+  end: number;
+  len: number;
+  order: number;
+  value: T;
+}
+
+function matchSpanRules<T>(text: string, rules: [RegExp, T][]): SpanMatch<T>[] {
+  const candidates: SpanMatch<T>[] = [];
+  rules.forEach(([rx, value], order) => {
+    const flags = rx.flags.includes('g') ? rx.flags : `${rx.flags}g`;
+    const g = new RegExp(rx.source, flags);
+    let m: RegExpExecArray | null;
+    while ((m = g.exec(text)) !== null) {
+      if (m[0].length === 0) {
+        g.lastIndex++;
+        continue;
+      }
+      candidates.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        len: m[0].length,
+        order,
+        value,
+      });
+    }
+  });
+  // Claim longest non-overlapping compound phrases first (tiebreak by rule priority)
+  candidates.sort((a, b) => b.len - a.len || a.order - b.order || a.start - b.start);
+  const accepted: SpanMatch<T>[] = [];
+  for (const c of candidates) {
+    const overlaps = accepted.some((a) => c.start < a.end && a.start < c.end);
+    if (!overlaps) accepted.push(c);
+  }
+  // Return in prompt reading order
+  accepted.sort((a, b) => a.start - b.start || a.order - b.order);
+  return accepted;
+}
+
+function hasExplicitDrumsCue(text: string): boolean {
+  const t = text.toLowerCase();
+  if (/\bno\s+(?:drums?|beat|percussion)\b|drumless|without drums|beatless/.test(t)) return false;
+  const cleaned = t
+    .replace(/\b(?:steel|tongue|hang|slit|log)\s*drums?\b/g, ' ')
+    .replace(/\bsnare\s*less\b/g, ' ');
+  return /\b(drums?|beat|percussion|rhythm|taiko|tabla|damru|damaru|dhol|dholak|mridangam|pakhawaj|ghatam|kanjira|manjira|khartal|nagara|duff|djembe|darbuka|conga|bongo|gamelan|timpani|bodhr[aá]n|caj[oó]n|brush(?:es)?)\b/.test(
+    cleaned
+  );
+}
 
 const TEXTURE_WORDS: [RegExp, TextureId][] = [
   [/rain|storm|thunder|drizzle|monsoon/, 'rain'],
@@ -634,14 +702,54 @@ export function describeSpec(spec: CompositionSpec): string {
   return `${first} ${second}`;
 }
 
+const ACOUSTIC_LEAD_OR_CHORD_PATCHES = new Set([
+  'piano', 'feltpiano', 'nylon', 'acousticguitar', 'jazzguitar', 'harpsichord', 'accordion',
+  'bandoneon', 'violin', 'cello', 'flute', 'clarinet', 'oboe', 'bassoon', 'trumpet',
+  'frenchhorn', 'trombone', 'tuba', 'harp', 'marimba', 'vibraphone', 'xylophone',
+  'glockenspiel', 'celesta', 'mandolin', 'bouzouki', 'banjo', 'ukulele', 'charango',
+  'kalimba', 'handpan', 'steelpan', 'harmonica', 'melodica',
+]);
+
 export function fillPatches(spec: CompositionSpec, seed: string): CompositionSpec {
   const st = STYLES[spec.genre];
   const rng = makeRng(seed, 'patches', 0);
   spec.patches = spec.patches || {};
+  const moods = spec.moods || [];
+  const hasMood = (m: string) => moods.includes(m);
+  const featured = [spec.patches.lead, spec.patches.chords, spec.patches.arp].filter(Boolean);
+  const isAcousticFocus =
+    !st.edm &&
+    featured.some((p) => Boolean(p && (ACOUSTIC_LEAD_OR_CHORD_PATCHES.has(p) || CULTURAL_TRADITION_PATCHES.has(p))));
+
   for (const k of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
     const cfg = st[k];
     if (!spec.patches[k] || !PATCH_OPTIONS[k].includes(spec.patches[k]!)) {
-      spec.patches[k] = rng.pick(cfg.patch);
+      let pool = cfg.patch.slice();
+      if (k === 'pad' && !st.indian) {
+        if (isAcousticFocus) {
+          const acPools = pool.filter((p) => p !== 'warmpad');
+          if (acPools.length) pool = acPools;
+          else if (PATCH_OPTIONS.pad.includes('strings')) pool = ['strings', 'cello'];
+        } else if (hasMood('dark') || hasMood('mysterious')) {
+          const darkPads = ['glasspad', 'choir', 'cello'].filter((p) => PATCH_OPTIONS.pad.includes(p));
+          if (darkPads.length) pool = darkPads;
+        } else if (hasMood('dreamy') || hasMood('calm')) {
+          const dreamPads = ['celestapad', 'glasspad', 'mellotron', 'choir', 'strings'].filter((p) =>
+            PATCH_OPTIONS.pad.includes(p)
+          );
+          if (dreamPads.length) pool = dreamPads;
+        }
+      } else if (k === 'bass' && !st.indian) {
+        if (isAcousticFocus && !st.edm) {
+          const acBass = pool.filter((p) => p === 'upright' || p === 'fretless' || p === 'piano' || p === 'cello');
+          pool = acBass.length ? acBass : ['upright', 'fretless'];
+        } else if (hasMood('funky') && PATCH_OPTIONS.bass.includes('slapbass')) {
+          pool = ['slapbass', 'fretless', ...pool];
+        } else if (hasMood('dark') && PATCH_OPTIONS.bass.includes('reese')) {
+          pool = ['reese', 'moogbass', ...pool];
+        }
+      }
+      spec.patches[k] = rng.pick(pool);
     }
   }
   return spec;
@@ -738,21 +846,51 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
     explicitLayers: inputSpec.explicitLayers ? { ...inputSpec.explicitLayers } : undefined,
   };
 
-  const hasExplicitDrumsWord =
-    /\b(drums?|beat|percussion|rhythm|taiko|tabla|damru|damaru|dhol|dholak|mridangam|pakhawaj|ghatam|kanjira|manjira|khartal|nagara|duff|djembe|darbuka|conga|bongo|gamelan|timpani|bodhran|cajon|brush(?:es)?)\b/.test(t) &&
-    !/\bno\s+(?:drums?|beat|percussion)\b|drumless|without drums/.test(t);
+  const ti = normalizeInstrText(t);
+  const instrSpans = matchSpanRules(ti, INSTR_WORDS);
+  const requestedSlots = new Set<LayerSlot>();
+  for (const m of instrSpans) {
+    const entries = Object.entries(m.value) as [LayerSlot, string][];
+    for (const [slot, pid] of entries) {
+      if (next.patches[slot] === pid || (entries[0]?.[0] === slot && !next.patches[slot])) {
+        requestedSlots.add(slot);
+      }
+    }
+  }
+
+  const hasExplicitDrumsWord = hasExplicitDrumsCue(t);
   const hasMelodicRequest =
-    /\b(sitar|sarod|veena|vina|bansuri|shehnai|nadaswaram|santoor|sarangi|dilruba|esraj|violin|cello|guitar|piano|rhodes|harmonium|flute|oud|kora|guzheng|pipa|erhu|marimba|vibraphone|handpan|singing bowl|clarinet|oboe|trumpet|horn|sax|accordion|bagpipes|mandolin|ukulele|banjo|harpsichord|pipe organ|saz|qanun|duduk|sheng|pan ?flute|tumbi|rabab|algoza|bouzouki|koto|shakuhachi|bandoneon|steelpan|log ?drum|slap bass|moog|vox chop|song|melody|chords?|raga|anthem|symphon|band|orchestra)\b/.test(t);
+    instrSpans.length > 0 ||
+    /\b(song|melody|chords?|raga|anthem|symphon|band|orchestra)\b/.test(t);
   const isRelaxationCue =
     /relax|calm|sleep|meditat|healing|mindful|mental|yoga|\bzen\b|tranquil|sooth|peaceful/.test(t);
   const isDevotional =
     /shivji|shiva|mahadev|bholenath|shankar|tandav|temple|mantra|chant|meditat|devotional|bhajan|aarti|kirtan|prayer|sufi|qawwali/.test(t);
   const hasModernGenreExplicit =
     /\b(lo-?fi|neo-?soul|r&b|rnb|house|techno|synth-?wave|retro-?wave|vapor-?wave|trap|drill|phonk|boom-?bap|hip-?hop|dnb|drum.?and.?bass|trance|edm|club|rave|dubstep|electronic|cyberpunk|arcade|8-?bit|chiptune|pop|fusion|remix|modern|synth)\b/.test(t);
+  const hasBandGenreCue =
+    /\b(neo-?soul|r&b|rnb|lo-?fi|chillhop|jazz-?hop|house|techno|synth-?wave|retro-?wave|vapor-?wave|trap|drill|phonk|boom-?bap|hip-?hop|dnb|drum.?and.?bass|trance|edm|pop|chiptune|8-?bit|cinematic|orchestral|film score|jazz|bossa|afrobeat|afrobeats|amapiano|reggae|dub|disco|funk|rock|metal|punk|blues)\b/.test(
+      t
+    ) ||
+    /\b(groove|beat|beats|band|orchestra|ensemble|symphon\w*|song|track|remix|fusion|jam|backing|anthem|soundtrack|club|rave|dancefloor)\b/.test(
+      t
+    );
+  const hasIndianTraditionalAccompCue =
+    /\b(ra?ga|alap|gat|jhala|khayal|dhrupad|thumri|bhajan|aarti|arti|kirtan|mantra|stotra|vandana|chalisa|garba|bhangra|qawwali|teental|teen ?taal|tintal|dadra|keherwa|taal|tala|kriti|varnam|jugalbandi|sufi|ghazal|gazal)\b/.test(
+      t
+    );
+  const hasIndianTanpuraCue =
+    isRelaxationCue ||
+    /\b(ra?ga|alap|dhrupad|khayal|thumri|bhajan|aarti|arti|kirtan|mantra|stotra|vandana|chalisa|meditat|tanpura|tampura|tambura|tamboura|shruti)\b/.test(
+      t
+    );
 
   const st = STYLES[next.genre];
   const isRealModernSong = next.arrangementStyle === 'modern_song';
-  const usesCulturalPatch = Object.values(next.patches).some((p) => Boolean(p && CULTURAL_TRADITION_PATCHES.has(p)));
+  // Only count cultural patches explicitly present in the prompt (never random fillPatches filler like 'nylon')
+  const usesCulturalPatch = instrSpans.some((m) =>
+    Object.values(m.value).some((p) => Boolean(p && CULTURAL_TRADITION_PATCHES.has(p)))
+  );
   const usesCulturalKit = Boolean(next.kit && CULTURAL_TRADITION_KITS.has(next.kit));
   const isPureCulturalContext =
     !isRealModernSong &&
@@ -765,8 +903,42 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
       isDevotional ||
       /\b(solo|only|traditional|pure|authentic|folk|classical|acoustic|ancient|ethnic|tribal|chamber)\b/.test(t));
 
+  const sanitizeSectionOverrides = (
+    expState: Partial<Record<InstrumentLayerId, boolean>>,
+    clearFalse = false
+  ) => {
+    if (next.sectionOverrides) {
+      const cleaned: typeof next.sectionOverrides = {};
+      for (const [secKey, ov] of Object.entries(next.sectionOverrides) as [SectionType, SectionLayerOverride][]) {
+        if (!ov) continue;
+        const copy: SectionLayerOverride = { ...ov };
+        for (const layer of ['drums', 'bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+          if (clearFalse && copy[layer] === false && expState[layer] === true) {
+            delete copy[layer];
+          } else if (!clearFalse && expState[layer] === false) {
+            copy[layer] = false;
+          }
+        }
+        cleaned[secKey] = copy;
+      }
+      next.sectionOverrides = Object.keys(cleaned).length ? cleaned : undefined;
+    }
+    if (clearFalse && next.sectionIndexOverrides) {
+      const cleanedIdx: typeof next.sectionIndexOverrides = {};
+      for (const [idxKey, ov] of Object.entries(next.sectionIndexOverrides)) {
+        if (!ov) continue;
+        const copy: SectionLayerOverride = { ...ov };
+        for (const layer of ['drums', 'bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+          if (copy[layer] === false && expState[layer] === true) delete copy[layer];
+        }
+        cleanedIdx[Number(idxKey)] = copy;
+      }
+      next.sectionIndexOverrides = cleanedIdx;
+    }
+  };
+
   if (mixModern) {
-    // Mix Modern mode: keep the prompt's featured acoustic/cultural instrument & kit, add modern groove backing
+    // Mix Instruments mode: keep the prompt's featured acoustic/cultural instrument & kit, add complementary backing
     const exp = { ...(next.explicitLayers || {}) };
     if (!/\bno\s+(?:drums?|beat|percussion)\b|drumless|without drums/.test(t)) {
       next.drums = true;
@@ -777,28 +949,70 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
     exp.pad = true;
     if (next.patches.lead || exp.lead === undefined) exp.lead = true;
     next.explicitLayers = exp;
+    sanitizeSectionOverrides(exp, true);
     next.notes = describeSpec(next);
     return next;
   }
 
-  // Original Only mode (default): zero unrequested modern synths / beats / EDM FX on cultural, traditional, classical, or relaxation prompts
+  // Pure / Original Only mode: detect mentioned melodic slots consistently without cross-instrument bleed
+  const isPureInstrumentFocus = !isRealModernSong && !hasBandGenreCue && instrSpans.length > 0;
+  const explicitlyNamedPatches = new Set<string>();
+  for (const m of instrSpans) {
+    const entries = Object.entries(m.value) as [LayerSlot, string][];
+    if (entries[0]?.[1]) explicitlyNamedPatches.add(entries[0][1]);
+  }
+
+  const mentionedSlots = new Set<LayerSlot>();
+  for (const m of instrSpans) {
+    const entries = Object.entries(m.value) as [LayerSlot, string][];
+    const primaryPid = entries[0]?.[1];
+    const filteredEntries = isPureInstrumentFocus
+      ? entries.filter(([, pid]) => pid === primaryPid || explicitlyNamedPatches.has(pid))
+      : entries;
+
+    if (entries[0]?.[0] === 'lead') {
+      const activeSlots = filteredEntries.filter(([slot, pid]) => next.patches[slot] === pid);
+      if (activeSlots.length > 0) {
+        for (const [slot] of activeSlots) mentionedSlots.add(slot);
+      } else {
+        mentionedSlots.add('lead');
+      }
+    } else {
+      const activeSlots = filteredEntries.filter(([slot, pid]) => next.patches[slot] === pid);
+      if (activeSlots.length > 0) {
+        for (const [slot] of activeSlots) mentionedSlots.add(slot);
+      } else {
+        for (const [slot] of filteredEntries) mentionedSlots.add(slot);
+      }
+    }
+  }
+  if (/arpeggi|ostinato/.test(t)) mentionedSlots.add('arp');
+  if (/\bchords?\b/.test(t)) mentionedSlots.add('chords');
+  if (/\bbass\b/.test(t)) mentionedSlots.add('bass');
+  if (/\bpad\b/.test(t)) mentionedSlots.add('pad');
+
+  // Pure / Original Only mode: zero unrequested modern synths / beats / EDM FX on cultural, traditional, classical, relaxation, or instrument-spotlight prompts
   if (isPureCulturalContext) {
     const exp = { ...(next.explicitLayers || {}) };
 
-    // Scrub electronic synth patches & synthetic drum kits when pure acoustic / traditional sound is expected
-    if (SYNTHETIC_PATCHES.has(next.patches.bass || '')) {
+    // Scrub ONLY unrequested electronic synth patches & synthetic drum kits when pure acoustic / traditional sound is expected
+    if (SYNTHETIC_PATCHES.has(next.patches.bass || '') && !requestedSlots.has('bass')) {
       next.patches.bass = st.indian ? 'surbahar' : 'upright';
     }
-    if (SYNTHETIC_PATCHES.has(next.patches.pad || '')) {
+    if (SYNTHETIC_PATCHES.has(next.patches.pad || '') && !requestedSlots.has('pad')) {
       next.patches.pad = st.indian ? 'shrutibox' : 'strings';
     }
-    if (SYNTHETIC_PATCHES.has(next.patches.chords || '')) {
-      next.patches.chords = st.indian ? 'harmonium' : next.patches.lead && PATCH_OPTIONS.chords.includes(next.patches.lead) ? next.patches.lead : 'nylon';
+    if (SYNTHETIC_PATCHES.has(next.patches.chords || '') && !requestedSlots.has('chords')) {
+      next.patches.chords = st.indian
+        ? 'harmonium'
+        : next.patches.lead && PATCH_OPTIONS.chords.includes(next.patches.lead)
+          ? next.patches.lead
+          : 'nylon';
     }
-    if (SYNTHETIC_PATCHES.has(next.patches.arp || '')) {
+    if (SYNTHETIC_PATCHES.has(next.patches.arp || '') && !requestedSlots.has('arp')) {
       next.patches.arp = st.indian ? 'tanpura' : 'harp';
     }
-    if (SYNTHETIC_PATCHES.has(next.patches.lead || '')) {
+    if (SYNTHETIC_PATCHES.has(next.patches.lead || '') && !requestedSlots.has('lead')) {
       next.patches.lead = st.indian ? 'bansuri' : 'flute';
     }
     if (!next.kit || SYNTHETIC_KITS.has(next.kit)) {
@@ -810,6 +1024,15 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
       exp.drums = false;
     }
     if (next.genre === 'classical' && !hasExplicitDrumsWord) {
+      next.drums = false;
+      exp.drums = false;
+    }
+    if (
+      mentionedSlots.size > 0 &&
+      !hasExplicitDrumsWord &&
+      !hasBandGenreCue &&
+      (!st.indian || !hasIndianTraditionalAccompCue)
+    ) {
       next.drums = false;
       exp.drums = false;
     }
@@ -827,48 +1050,21 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
         exp.pad = false;
         exp.arp = false;
       }
-    } else {
-      // Detect which melodic slots were actually mentioned in the prompt
-      const mentionedSlots = new Set<'bass' | 'chords' | 'pad' | 'arp' | 'lead'>();
-      for (const [rx, pm] of INSTR_WORDS) {
-        if (rx.test(t.replace(/rudra[ -]?veena|\bbin\b/g, 'rudraveena'))) {
-          const entries = Object.entries(pm) as ['bass' | 'chords' | 'pad' | 'arp' | 'lead', string][];
-          if (entries[0]?.[0] === 'lead') {
-            const activeSlots = entries.filter(([slot, pid]) => next.patches[slot] === pid || exp[slot] === true);
-            if (activeSlots.length > 0) {
-              for (const [slot] of activeSlots) mentionedSlots.add(slot);
-            } else {
-              mentionedSlots.add('lead');
-            }
-          } else {
-            for (const [slot] of entries) mentionedSlots.add(slot);
-          }
-        }
+    } else if (mentionedSlots.size > 0) {
+      for (const slot of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+        exp[slot] = mentionedSlots.has(slot);
       }
-      if (/arpeggi|ostinato/.test(t)) mentionedSlots.add('arp');
-      if (/\bchords?\b/.test(t)) mentionedSlots.add('chords');
-      if (/\bbass\b/.test(t)) mentionedSlots.add('bass');
-      if (/\bpad\b/.test(t)) mentionedSlots.add('pad');
-
-      if (mentionedSlots.size > 0) {
-        for (const slot of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
-          if (mentionedSlots.has(slot)) {
-            exp[slot] = true;
-          } else {
-            exp[slot] = false;
-          }
-        }
-        // Solo Indian melodic relaxation/raga (e.g. "sitar for deep and mental relaxation"): gently pair tanpura drone unless explicit "solo" excludes drone
-        if (
-          st.indian &&
-          mentionedSlots.has('lead') &&
-          !mentionedSlots.has('arp') &&
-          !/\bno tanpura\b/.test(t) &&
-          !( /\bsolo\b|\bonly\b/.test(t) && !isRelaxationCue )
-        ) {
-          next.patches = { ...next.patches, arp: 'tanpura' };
-          exp.arp = true;
-        }
+      // Pair automatic tanpura drone ONLY on explicit raga/devotional/relaxation prompts (never on plain single-instrument requests like "sitar" or "bansuri")
+      if (
+        st.indian &&
+        mentionedSlots.has('lead') &&
+        !mentionedSlots.has('arp') &&
+        hasIndianTanpuraCue &&
+        !/\bno tanpura\b/.test(t) &&
+        !(/\bsolo\b|\bonly\b/.test(t) && !isRelaxationCue)
+      ) {
+        next.patches = { ...next.patches, arp: 'tanpura' };
+        exp.arp = true;
       }
     }
     if (st.indian) {
@@ -878,6 +1074,21 @@ export function applyMixModeToSpec(inputSpec: CompositionSpec, mixModern: boolea
       next.width = Math.min(next.width, 0.42);
     }
     next.explicitLayers = Object.keys(exp).length ? exp : undefined;
+    sanitizeSectionOverrides(exp, false);
+    next.notes = describeSpec(next);
+  } else if (!isRealModernSong && mentionedSlots.size > 0 && !hasBandGenreCue) {
+    // Non-band instrument spotlight prompt (e.g. "piano", "flute and harp", "electric guitar", "trumpet"):
+    // Feature ONLY the exact requested instruments cleanly instead of burying them under unrequested backing tracks!
+    const exp = { ...(next.explicitLayers || {}) };
+    for (const slot of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+      exp[slot] = mentionedSlots.has(slot);
+    }
+    if (!hasExplicitDrumsWord && matchSpanRules(t, KIT_WORDS).length === 0) {
+      next.drums = false;
+      exp.drums = false;
+    }
+    next.explicitLayers = Object.keys(exp).length ? exp : undefined;
+    sanitizeSectionOverrides(exp, false);
     next.notes = describeSpec(next);
   }
   return next;
@@ -901,19 +1112,28 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
   }
   let genre = STYLE_ORDER.reduce<GenreId>((a, b) => ((scores[b] ?? 0) > (scores[a] ?? 0) ? b : a), STYLE_ORDER[0]);
   if ((scores[genre] ?? 0) <= 0) {
-    const pool: GenreId[] = has('epic')
-      ? ['cinematic', 'trance', 'classical']
-      : has('dark')
-        ? ['cinematic', 'techno', 'trap', 'synthwave']
-        : has('sad')
-          ? ['classical', 'ambient', 'lofi']
-          : has('calm') || has('dreamy')
-            ? ['ambient', 'classical', 'neosoul']
-            : has('energetic')
-              ? ['pop', 'house', 'dnb', 'trance']
-              : has('funky') || has('romantic')
-                ? ['neosoul', 'jazz', 'bossa']
-                : ['neosoul', 'classical', 'pop'];
+    const pool: GenreId[] =
+      /\b(space|cosmic|galax|nebula|meditat|ether|drone|zen|crystal|glass ?pad|forest|ocean)\b/.test(t)
+        ? ['ambient', 'classical']
+        : /\b(violin|cello|harp|oboe|clarinet|bassoon|harpsichord|pipe organ|cathedral|chamber|sonata|waltz|symphon)\b/.test(t)
+          ? ['classical', 'cinematic']
+          : /\b(sax|saxophone|upright|trumpet|trombone|swing|lounge|noir)\b/.test(t)
+            ? ['jazz', 'neosoul']
+            : /\b(neon|cyber|retro|arcade|laser|synthwave|80s)\b/.test(t)
+              ? ['synthwave', 'techno']
+              : has('epic') || /\b(battle|war|hero|dragon|kingdom|trailer|dramatic)\b/.test(t)
+                ? ['cinematic', 'classical']
+                : has('dark')
+                  ? ['cinematic', 'techno', 'trap', 'synthwave']
+                  : has('sad')
+                    ? ['classical', 'ambient', 'lofi']
+                    : has('calm') || has('dreamy')
+                      ? ['ambient', 'classical', 'neosoul']
+                      : has('energetic')
+                        ? ['pop', 'house', 'dnb', 'trance']
+                        : has('funky') || has('romantic')
+                          ? ['neosoul', 'jazz', 'bossa']
+                          : ['neosoul', 'classical', 'pop'];
     genre = rng.pick(pool);
   }
   if (isIndianNationalAnthem) genre = 'cinematic';
@@ -989,12 +1209,10 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     if (!TEXTURE_WORDS.some(([rx]) => rx.test(t))) texture = 'none';
   }
 
-  const explicitDrumsRequested =
-    /\b(drums?|beat|percussion|rhythm|taiko|tabla|damru|damaru|dhol|dholak|mridangam|pakhawaj|ghatam|kanjira|manjira|khartal|nagara|duff|djembe|darbuka|conga|bongo|gamelan|timpani|bodhran|cajon|brush(?:es)?)\b/.test(t) &&
-    !/\bno\s+(?:drums?|beat|percussion)\b|drumless|without drums/.test(t);
+  const explicitDrumsRequested = hasExplicitDrumsCue(t);
   const soloOrReflectiveNoBeat =
-    /\b(?:solo|only)\s+(?:piano|guitar|violin|cello|flute|bansuri|sitar|veena|sarod|harp|vocals?|hum)\b|\b(?:meditation|sleep|lullaby|yoga|mantra|chant|relaxation)\b/.test(t) &&
-    !explicitDrumsRequested;
+    (/\bsolo\b|\bonly\b|\b(?:meditation|sleep|lullaby|yoga|mantra|chant|relaxation)\b/.test(t) &&
+      !explicitDrumsRequested);
   const drumlessCue =
     /\bno\s+(?:drums?|beat|percussion)\b|drumless|without drums|beatless/.test(t) ||
     soloOrReflectiveNoBeat;
@@ -1004,22 +1222,17 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     drums = true;
   }
 
-  const patches: Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | 'lead', string>> = {};
+  const patches: Partial<Record<LayerSlot, string>> = {};
   const explicitLayers: Partial<Record<InstrumentLayerId, boolean>> = {};
   if (drumlessCue) explicitLayers.drums = false;
   if (/no bass|without bass|bassless/.test(t)) explicitLayers.bass = false;
 
-  const ti = t.replace(/rudra[ -]?veena|\bbin\b/g, 'rudraveena');
-  const matchedEntries: { idx: number; pm: Partial<Record<'bass' | 'chords' | 'pad' | 'arp' | 'lead', string>> }[] = [];
-  for (const [rx, pm] of INSTR_WORDS) {
-    const m = rx.exec(ti);
-    if (m) matchedEntries.push({ idx: m.index, pm });
-  }
-  matchedEntries.sort((a, b) => a.idx - b.idx);
-  const matchedMaps = matchedEntries.map((e) => e.pm);
+  const ti = normalizeInstrText(t);
+  const matchedEntries = matchSpanRules(ti, INSTR_WORDS);
+  const matchedMaps = matchedEntries.map((e) => e.value);
   // Pass 1: assign each instrument's primary idiomatic slot first in prompt order
   for (const pm of matchedMaps) {
-    const entries = Object.entries(pm) as ['bass' | 'chords' | 'pad' | 'arp' | 'lead', string][];
+    const entries = Object.entries(pm) as [LayerSlot, string][];
     if (!entries.length) continue;
     const [primarySlot, primaryPatch] = entries[0];
     if (!patches[primarySlot] || (primarySlot === 'lead' && primaryPatch === 'vocalhum')) {
@@ -1027,14 +1240,13 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     }
     explicitLayers[primarySlot] = true;
   }
-  // Pass 2: route additional requested instruments into open ensemble slots (e.g., harmonium + shehnai + tanpura + sitar -> all 4 audible!)
+  // Pass 2: route additional requested instruments into open ensemble slots
   for (const pm of matchedMaps) {
-    const entries = Object.entries(pm) as ['bass' | 'chords' | 'pad' | 'arp' | 'lead', string][];
+    const entries = Object.entries(pm) as [LayerSlot, string][];
     const [primarySlot, primaryPatch] = entries[0] || [];
     const alreadyPlaced = Object.values(patches).includes(primaryPatch);
     for (const [slot, patchId] of entries) {
       if (!patches[slot]) {
-        // Avoid duplicating primaryPatch across multiple extra slots unless chords/pad share keys intentionally
         if (!alreadyPlaced || slot === primarySlot || Boolean(pm.chords && pm.chords === pm.pad)) {
           patches[slot] = patchId;
           explicitLayers[slot] = true;
@@ -1053,31 +1265,41 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     }
   }
   if (/arpeggi|ostinato/.test(t)) explicitLayers.arp = true;
-  if (/\bsolo piano\b/.test(t)) {
-    patches.lead = 'piano';
-    patches.chords = 'piano';
-    explicitLayers.chords = true;
-    explicitLayers.lead = true;
-    if (!/\bbass\b/.test(t)) explicitLayers.bass = false;
-  }
 
-  const matchedKitsWithIdx: { idx: number; name: string }[] = [];
-  for (const [rx, name] of KIT_WORDS) {
-    const m = rx.exec(t);
-    if (m) {
-      matchedKitsWithIdx.push({ idx: m.index, name });
-    }
-  }
-  matchedKitsWithIdx.sort((a, b) => a.idx - b.idx);
+  const matchedKitsWithIdx = matchSpanRules(t, KIT_WORDS);
   const uniqueKits: string[] = [];
   for (const mk of matchedKitsWithIdx) {
-    if (!uniqueKits.includes(mk.name)) uniqueKits.push(mk.name);
+    if (!uniqueKits.includes(mk.value)) uniqueKits.push(mk.value);
   }
   let kit = uniqueKits[0] || '';
   const secondaryKits = uniqueKits.slice(1);
   if (kit) {
     explicitLayers.drums = true;
     drums = true;
+  }
+
+  // Post-pass: If user requested chords/pad/arp-first instruments (like piano, acoustic guitar, epiano, marimba, pipe organ, koto, handpan)
+  // and no dedicated lead instrument was requested, promote that requested instrument to `lead` too so fillPatches never injects a random lead!
+  const noLeadCue = /\b(?:chords? only|accompaniment only|backing track|no lead|no melody)\b/.test(t);
+  const hasAnyBassOnly = matchedMaps.length > 0 && matchedMaps.every((pm) => Object.keys(pm).every((k) => k === 'bass'));
+  if (!patches.lead && matchedMaps.length > 0 && !noLeadCue && !hasAnyBassOnly) {
+    for (const pm of matchedMaps) {
+      const leadCand =
+        (pm.lead && PATCH_OPTIONS.lead.includes(pm.lead) ? pm.lead : undefined) ||
+        (Object.values(pm).find((pid) => Boolean(pid && PATCH_OPTIONS.lead.includes(pid))) as string | undefined);
+      if (leadCand) {
+        patches.lead = leadCand;
+        explicitLayers.lead = true;
+        break;
+      }
+    }
+  }
+  if (/\bsolo piano\b/.test(t)) {
+    patches.lead = 'piano';
+    patches.chords = 'piano';
+    explicitLayers.chords = true;
+    explicitLayers.lead = true;
+    if (!/\bbass\b/.test(t)) explicitLayers.bass = false;
   }
 
   // Percussion-solo focus mode (Dhol, Damru, Tabla, Dholak, Nagara, Mridangam, Djembe, Darbuka, Taiko, etc.)
@@ -1264,9 +1486,85 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
   const hasExplicitLength = explicitBars !== null;
 
   const chordBars: 1 | 2 | 4 | undefined =
-    /slow harmonic|ballad|meditat|floating|drone|ambient|relax/.test(t) ? 2 : undefined;
+    /slow harmonic|meditat|floating|drone|ambient|relax/.test(t)
+      ? 2
+      : style.chordBars.length > 1
+        ? rng.pick(style.chordBars as (1 | 2 | 4)[])
+        : undefined;
 
-  const chordQuality: ChordQuality = style.ext >= 2 ? 'ninth' : style.ext === 1 ? 'seventh' : 'triad';
+  const chordQuality: ChordQuality =
+    /\bpower ?chords?\b|\bsimple\b|\braw\b|\bfolk\b|\bpunk\b|\bbaroque\b/.test(t)
+      ? 'triad'
+      : /\bjazz|lush|neo-?soul|bossa|dream|lounge|sophisticat/.test(t)
+        ? 'ninth'
+        : /\bsoul|warm|groovy|sad|nostalg|vintage|romantic/.test(t)
+          ? 'seventh'
+          : style.ext >= 2
+            ? 'ninth'
+            : style.ext === 1
+              ? 'seventh'
+              : 'triad';
+
+  // Tailor harmonic progression & rhythmic backing directly to every prompt's mood, scale, energy, & instruments (never one generic background)
+  const minorScaleCue = scale === 'minor' || scale === 'dorian' || scale === 'phrygian' || scale === 'harmonic';
+  const moodProgs: number[][] = style.indian
+    ? [[0, 0, 0, 0], [0, 0, 4, 0], [0, 4, 0, 0], [0, 0, 0, 3]]
+    : has('dark') || has('mysterious')
+      ? [[0, 5, 1, 0], [0, 1, 5, 4], [0, 6, 5, 4], [0, 3, 1, 0]]
+      : has('epic')
+        ? [[0, 5, 2, 6], [0, 3, 5, 4], [5, 3, 0, 4], [0, 6, 3, 4]]
+        : has('sad')
+          ? [[5, 3, 0, 4], [0, 5, 3, 4], [0, 3, 6, 2], [0, 4, 5, 3]]
+          : has('dreamy') || has('calm')
+            ? [[0, 3, 0, 4], [0, 1, 0, 4], [3, 0, 4, 5], [0, 4, 1, 0]]
+            : has('funky')
+              ? [[1, 4, 0, 5], [0, 3, 1, 4], [0, 3, 6, 0], [1, 4, 0, 0]]
+              : has('romantic')
+                ? [[0, 5, 1, 4], [0, 3, 1, 4], [3, 0, 1, 4], [0, 2, 3, 4]]
+                : has('happy') || has('energetic')
+                  ? [[0, 4, 5, 3], [0, 3, 4, 0], [3, 4, 5, 0], [0, 5, 3, 4]]
+                  : minorScaleCue
+                    ? [[0, 5, 3, 4], [0, 3, 6, 2], [0, 6, 5, 4], [0, 2, 5, 4], [0, 4, 5, 3], [0, 5, 1, 4]]
+                    : [[0, 4, 5, 3], [0, 3, 4, 0], [1, 4, 0, 5], [0, 2, 3, 4], [3, 4, 5, 0], [0, 5, 1, 4]];
+  const progression = moodProgs.length && !isIndianNationalAnthem ? rng.pick(moodProgs) : null;
+  const bridgeProgression =
+    moodProgs.length > 1 && !isIndianNationalAnthem
+      ? rng.pick(moodProgs.filter((p) => p !== progression).length ? moodProgs.filter((p) => p !== progression) : moodProgs)
+      : null;
+
+  const isFourFour = !timeSignature || timeSignature === '4/4';
+  let bassPattern16: string | undefined;
+  let chordPattern16: string | undefined;
+  let arpPattern16: string | undefined;
+  if (isFourFour && !isIndianNationalAnthem && !style.indian && !customDrumPattern) {
+    if (has('funky') || patches.bass === 'slapbass' || patches.chords === 'clavinet' || patches.chords === 'mutedguitar') {
+      bassPattern16 = rng.pick(['X..x..o.x.x..o..', 'X.o...x.o.x.o.x.']);
+      chordPattern16 = rng.pick(['..x...x...x..x..', 'X..x..o...x..o..']);
+    } else if (has('energetic') || has('epic') || patches.lead === 'distguitar' || patches.lead === 'supersaw') {
+      bassPattern16 = rng.pick(['X.x.X.x.X.x.X.x.', 'x.x.x.x.x.x.x.x.']);
+      chordPattern16 = rng.pick(['X...x...X...x...', 'X..x..x.X..x..x.']);
+    } else if (has('dark') || has('mysterious')) {
+      bassPattern16 = rng.pick(['X...o...X..x....', 'X.......x...o...']);
+      chordPattern16 = rng.pick(['X.......o..x....', 'X...x.......o...']);
+    } else if (has('calm') || has('dreamy') || has('sad')) {
+      bassPattern16 = rng.pick(['X...............', 'X.......x.......']);
+      chordPattern16 = rng.pick(['X.......o.......', 'X.....o...x.....']);
+    } else if (has('romantic')) {
+      bassPattern16 = rng.pick(['X.....o...x.....', 'X...o...X...o...']);
+      chordPattern16 = rng.pick(['X.....o...x..o..', 'X...o...o...x...']);
+    } else {
+      bassPattern16 = rng.pick(style.bass.rhythms);
+      chordPattern16 = rng.pick(style.chords.rhythms);
+    }
+    const arpMasks = [
+      'x.x.x.x.x.x.x.x.',
+      'x..x..x.x..x..x.',
+      'x.xxx.xx.xxx.xxx',
+      'x...x.x.x...x.x.',
+      'xxxxxxxxxxxxxxxx',
+    ];
+    arpPattern16 = complexity < 0.38 ? rng.pick(arpMasks.slice(3)) : complexity > 0.68 ? rng.pick(arpMasks.slice(0, 3)) : rng.pick(arpMasks);
+  }
 
   let exactMelody: ExactNoteEvent[] | undefined = extractInlinePromptNotes(text || '', keyPc);
   if (exactMelody) {
@@ -1336,8 +1634,8 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     bars,
     hasExplicitLength,
     chordBars,
-    progression: null,
-    bridgeProgression: null,
+    progression,
+    bridgeProgression,
     customSections,
     patches,
     kit,
@@ -1346,11 +1644,14 @@ export function parsePrompt(text: string, opts: { salt?: string | number; mixMod
     moods,
     explicitLayers: Object.keys(explicitLayers).length ? explicitLayers : undefined,
     sectionOverrides: Object.keys(sectionOverrides).length ? sectionOverrides : undefined,
+    bassPattern16,
+    chordPattern16,
+    arpPattern16,
     customDrumPattern,
     exactMelody,
     exactChords,
   };
-  fillPatches(spec, String(hashStr(text || 'demo')));
+  fillPatches(spec, `${hashStr(text || 'demo')}|${opts.salt ?? 1}`);
   return applyMixModeToSpec(spec, mixModern);
 }
 
@@ -1735,12 +2036,63 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
       !new RegExp(`\\b${baseSpec.kit}\\b`, 'i').test(aiTitleRaw));
   const finalTitle = !aiTitleRaw || aiTitleBadForCultural ? baseSpec.title : aiTitleRaw;
 
-  const pickPatch = (slot: 'bass' | 'chords' | 'pad' | 'arp' | 'lead', aiVal?: string) => {
-    if (ai.isRealWorldSong && aiVal && PATCH_OPTIONS[slot].includes(aiVal)) {
-      return aiVal;
+  // Detect which instrument patches the user explicitly typed in the prompt
+  const promptInstrSpans = matchSpanRules(normalizeInstrText(lowerPrompt), INSTR_WORDS);
+  const promptExplicitSlots = new Set<LayerSlot>();
+  for (const sp of promptInstrSpans) {
+    const entries = Object.entries(sp.value) as [LayerSlot, string][];
+    if (entries[0]) promptExplicitSlots.add(entries[0][0]);
+    for (const [sl, pid] of entries) {
+      if (baseSpec.patches[sl] === pid) promptExplicitSlots.add(sl);
     }
+  }
+  const promptKitSpans = matchSpanRules(lowerPrompt, KIT_WORDS);
+
+  const resolvePatchAlias = (slot: LayerSlot, raw?: string): string | undefined => {
+    if (!raw || typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (PATCH_OPTIONS[slot].includes(trimmed)) return trimmed;
+    const norm = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const compact = norm.replace(/\s+/g, '');
+    if (PATCH_OPTIONS[slot].includes(compact)) return compact;
+    const byLabel = PATCH_OPTIONS[slot].find((id) => {
+      const lbl = (PATCH_LABEL[id] || '').toLowerCase();
+      return lbl === norm || lbl.split(' (')[0].trim() === norm;
+    });
+    if (byLabel) return byLabel;
+    const spans = matchSpanRules(normalizeInstrText(norm), INSTR_WORDS);
+    for (const sp of spans) {
+      const cand = sp.value[slot] || Object.values(sp.value).find((p) => Boolean(p && PATCH_OPTIONS[slot].includes(p)));
+      if (cand && PATCH_OPTIONS[slot].includes(cand)) return cand;
+    }
+    return undefined;
+  };
+
+  const resolveKitAlias = (raw?: string): string => {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (KIT_LABEL[trimmed]) return trimmed;
+    const stripped = trimmed.toLowerCase().replace(/\b(?:kit|drums?|percussion|ensemble)\b/g, ' ').replace(/[^a-z0-9]+/g, '');
+    if (KIT_LABEL[stripped]) return stripped;
+    const norm = trimmed.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const byLabel = Object.entries(KIT_LABEL).find(([, lbl]) => {
+      const base = lbl.toLowerCase().split(' (')[0].trim();
+      return lbl.toLowerCase() === norm || base === norm;
+    });
+    if (byLabel) return byLabel[0];
+    const spans = matchSpanRules(trimmed.toLowerCase(), KIT_WORDS);
+    return spans[0]?.value || '';
+  };
+
+  const pickPatch = (slot: LayerSlot, aiVal?: string) => {
+    const resolvedAi = resolvePatchAlias(slot, aiVal);
+    // Respect instruments the user explicitly typed in their prompt even on real-world songs (e.g. "piano cover of ...")
+    if (promptExplicitSlots.has(slot) && baseSpec.patches[slot]) return baseSpec.patches[slot];
+    if (ai.isRealWorldSong && resolvedAi) return resolvedAi;
     if (baseSpec.explicitLayers?.[slot] && baseSpec.patches[slot]) return baseSpec.patches[slot];
-    return aiVal && PATCH_OPTIONS[slot].includes(aiVal) ? aiVal : baseSpec.patches[slot];
+    return resolvedAi || baseSpec.patches[slot];
   };
 
   const arrangementStyle: CompositionSpec['arrangementStyle'] =
@@ -1762,25 +2114,34 @@ export function mergeAISpec(baseSpec: CompositionSpec, ai: RawAIPlan): Compositi
         }
       : undefined;
 
+  const isPureInstrumentMode = Boolean(
+    !baseSpec.mixModern &&
+      !ai.isRealWorldSong &&
+      (promptInstrSpans.length > 0 || promptKitSpans.length > 0) &&
+      baseSpec.explicitLayers
+  );
   const nextExplicitLayers: CompositionSpec['explicitLayers'] = baseSpec.explicitLayers
     ? { ...baseSpec.explicitLayers }
     : {};
   if (parsedExactMelody && parsedExactMelody.length > 0) {
-    if (ai.isRealWorldSong || nextExplicitLayers.lead === undefined) {
+    if ((ai.isRealWorldSong || nextExplicitLayers.lead === undefined) && nextExplicitLayers.lead !== false) {
       nextExplicitLayers.lead = true;
     }
   }
-  if (ai.isRealWorldSong && parsedExactBass && parsedExactBass.length > 0) {
+  if (!isPureInstrumentMode && ai.isRealWorldSong && parsedExactBass && parsedExactBass.length > 0) {
     nextExplicitLayers.bass = true;
   }
-  if (ai.isRealWorldSong && parsedExactChords && parsedExactChords.length > 0) {
+  if (!isPureInstrumentMode && ai.isRealWorldSong && parsedExactChords && parsedExactChords.length > 0) {
     nextExplicitLayers.chords = true;
   }
 
+  const resolvedAiKit = resolveKitAlias(ai.kit);
   const resolvedKit =
-    ai.isRealWorldSong && typeof ai.kit === 'string' && (ai.kit === '' || KIT_LABEL[ai.kit])
-      ? ai.kit
-      : baseSpec.kit || (ai.kit && KIT_LABEL[ai.kit] ? ai.kit : '');
+    promptKitSpans.length > 0 && baseSpec.kit
+      ? baseSpec.kit
+      : ai.isRealWorldSong && typeof ai.kit === 'string' && (ai.kit === '' || resolvedAiKit)
+        ? resolvedAiKit
+        : baseSpec.kit || resolvedAiKit;
 
   const aiNotesRaw = String(ai.notes || '').trim();
   const aiNotesMentionsBansuri = /\bbansuri\b/i.test(aiNotesRaw) && !/\bbansuri\b/i.test(lowerPrompt);

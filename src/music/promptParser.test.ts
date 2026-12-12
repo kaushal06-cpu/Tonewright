@@ -10,6 +10,7 @@ import {
   parsePrompt,
   slug,
 } from './promptParser';
+import { STUDIO_INSTRUMENTS } from './instrumentCatalog';
 import { EXAMPLE_PROMPTS } from './styles';
 
 test('parseKey extracts note pitch class, accidentals, and scale quality', () => {
@@ -505,8 +506,146 @@ test('parsePrompt and mergeAISpec preserve full Indian acoustic ensemble (dhol, 
   assert.deepEqual(merged.secondaryKits, ['damru', 'tabla']);
 });
 
+test('parsePrompt adopts every single STUDIO_INSTRUMENTS entry without compound regex collisions', () => {
+  for (const inst of STUDIO_INSTRUMENTS) {
+    const spec = parsePrompt(`Play ${inst.name}`, { mixModern: false });
+    const inPatches = Object.values(spec.patches).includes(inst.patchId);
+    const inKit = Boolean(spec.kit && (spec.kit === inst.patchId || (inst.patchId === 'conga' && spec.kit === 'latin')));
+    assert.ok(inPatches || inKit, `Failed to adopt catalog instrument "${inst.name}" (${inst.patchId}), got kit="${spec.kit}" patches=${JSON.stringify(spec.patches)}`);
+  }
 
+  const eg = parsePrompt('electric guitar solo', { mixModern: false });
+  assert.equal(eg.patches.lead, 'electricguitar');
+  assert.notEqual(eg.patches.chords, 'acousticguitar');
+  assert.equal(eg.drums, false);
 
+  const bg = parsePrompt('bass guitar', { mixModern: false });
+  assert.equal(bg.patches.bass, 'bassguitar');
+  assert.equal(bg.explicitLayers?.bass, true);
+  assert.equal(bg.explicitLayers?.lead, false);
 
+  const tinWhistle = parsePrompt('Irish tin whistle solo', { mixModern: false });
+  assert.equal(tinWhistle.patches.lead, 'recorder');
 
+  const steelDrum = parsePrompt('relaxing steel drum', { mixModern: false });
+  assert.equal(steelDrum.patches.lead, 'steelpan');
+  assert.equal(steelDrum.drums, false);
+});
 
+test('parsePrompt spotlights chords/pad/arp instruments as lead, preserves crystal glass pad, and generates distinct backgrounds across prompts', () => {
+  const piano = parsePrompt('piano', { mixModern: false });
+  assert.equal(piano.patches.lead, 'piano');
+  assert.equal(piano.patches.chords, 'piano');
+  assert.equal(piano.explicitLayers?.lead, true);
+  assert.equal(piano.explicitLayers?.pad, false);
+  assert.equal(piano.drums, false);
+
+  const organ = parsePrompt('church organ', { mixModern: false });
+  assert.equal(organ.patches.lead, 'pipeorgan');
+  assert.equal(organ.drums, false);
+
+  const ambientGlass = parsePrompt(
+    'Peaceful ambient meditation in F lydian, crystal glass pad, harp, drumless',
+    { mixModern: false }
+  );
+  assert.equal(ambientGlass.patches.pad, 'glasspad');
+  assert.equal(ambientGlass.patches.arp, 'harp');
+  assert.equal(ambientGlass.drums, false);
+
+  const happyPop = parsePrompt('happy upbeat pop with trumpet');
+  const darkTechno = parsePrompt('dark intense cyberpunk techno');
+  const sadPiano = parsePrompt('sad slow acoustic piano');
+  assert.notDeepEqual(happyPop.progression, darkTechno.progression);
+  assert.notDeepEqual(happyPop.bassPattern16, sadPiano.bassPattern16);
+  assert.notDeepEqual(darkTechno.chordPattern16, happyPop.chordPattern16);
+
+  const cover = parsePrompt('piano cover of Blue Eyes', { mixModern: false });
+  const merged = mergeAISpec(cover, {
+    title: 'Blue Eyes',
+    isRealWorldSong: true,
+    matchedSongTitle: 'Blue Eyes',
+    matchedArtist: 'Yo Yo Honey Singh',
+    genre: 'pop',
+    lead: 'Vocal Hum',
+    chords: 'Rhodes Electric Piano',
+    kit: 'Electro Kit',
+  });
+  assert.equal(merged.patches.lead, 'piano');
+  assert.equal(merged.patches.chords, 'piano');
+  assert.equal(merged.kit, 'electro');
+});
+
+test('parsePrompt and mergeAISpec isolate bare single-instrument prompts in Pure Only mode and support Mix Instruments toggle', () => {
+  for (const [promptText, expectedSlot, expectedPatch] of [
+    ['sitar', 'lead', 'sitar'],
+    ['bansuri', 'lead', 'bansuri'],
+    ['violin', 'lead', 'violin'],
+    ['trumpet', 'lead', 'trumpet'],
+    ['electric guitar', 'lead', 'electricguitar'],
+  ] as const) {
+    const pureSpec = parsePrompt(promptText, { mixModern: false });
+    assert.equal(pureSpec.patches[expectedSlot], expectedPatch, `${promptText} must adopt ${expectedPatch}`);
+    assert.equal(pureSpec.drums, false, `${promptText} must not mix unrequested drums in Pure Only mode`);
+    assert.equal(pureSpec.explicitLayers?.drums, false, `${promptText} explicitLayers.drums must be false`);
+    assert.equal(pureSpec.explicitLayers?.bass, false, `${promptText} must not mix bass`);
+    assert.equal(pureSpec.explicitLayers?.chords, false, `${promptText} must not mix unrequested chords`);
+    assert.equal(pureSpec.explicitLayers?.pad, false, `${promptText} must not mix unrequested pad`);
+    assert.equal(pureSpec.explicitLayers?.arp, false, `${promptText} must not auto-add tanpura/arp for bare instrument`);
+    assert.equal(pureSpec.explicitLayers?.[expectedSlot], true, `${promptText} must enable ${expectedSlot}`);
+
+    // AI hallucinating backing tracks & sectionOverrides must be stripped in Pure Only mode
+    const aiMerged = mergeAISpec(pureSpec, {
+      drums: true,
+      bass: 'sub808',
+      chords: 'brass',
+      pad: 'warmpad',
+      arp: 'tanpura',
+      lead: expectedPatch,
+      sectionOverrides: [
+        { sectionType: 'intro', drums: true, bass: true, chords: true, pad: true, arp: true, lead: true },
+        { sectionType: 'chorus', drums: true, bass: true, chords: true, pad: true, arp: true, lead: true },
+      ],
+    });
+    assert.equal(aiMerged.drums, false);
+    assert.equal(aiMerged.explicitLayers?.bass, false);
+    assert.equal(aiMerged.explicitLayers?.chords, false);
+    assert.equal(aiMerged.explicitLayers?.pad, false);
+    assert.equal(aiMerged.explicitLayers?.arp, false);
+    assert.equal(aiMerged.sectionOverrides?.chorus?.drums, false);
+    assert.equal(aiMerged.sectionOverrides?.chorus?.bass, false);
+    assert.equal(aiMerged.sectionOverrides?.chorus?.pad, false);
+    assert.equal(aiMerged.sectionOverrides?.chorus?.arp, false);
+
+    // Toggling to Mix Instruments enables complementary backing; toggling back restores Pure Only
+    const mixed = applyMixModeToSpec(aiMerged, true);
+    assert.equal(mixed.mixModern, true);
+    assert.equal(mixed.drums, true);
+    assert.equal(mixed.explicitLayers?.bass, true);
+    assert.equal(mixed.explicitLayers?.chords, true);
+    assert.equal(mixed.explicitLayers?.pad, true);
+
+    const backToPure = applyMixModeToSpec(mixed, false);
+    assert.equal(backToPure.mixModern, false);
+    assert.equal(backToPure.drums, false);
+    assert.equal(backToPure.explicitLayers?.bass, false);
+    assert.equal(backToPure.explicitLayers?.chords, false);
+    assert.equal(backToPure.explicitLayers?.pad, false);
+    assert.equal(backToPure.explicitLayers?.arp, false);
+  }
+
+  // Chordal+melodic solo instruments (harmonium, piano) only enable slots playing their own patch
+  for (const [promptText, patchId] of [
+    ['harmonium', 'harmonium'],
+    ['piano', 'piano'],
+  ] as const) {
+    const pureSpec = parsePrompt(promptText, { mixModern: false });
+    assert.equal(pureSpec.drums, false);
+    assert.equal(pureSpec.explicitLayers?.bass, false);
+    assert.equal(pureSpec.explicitLayers?.arp, false);
+    for (const slot of ['bass', 'chords', 'pad', 'arp', 'lead'] as const) {
+      if (pureSpec.explicitLayers?.[slot]) {
+        assert.equal(pureSpec.patches[slot], patchId, `${promptText} slot ${slot} must only play ${patchId}`);
+      }
+    }
+  }
+});

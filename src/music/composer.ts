@@ -422,7 +422,8 @@ export function generateSong(
   const stepsPerBar = spec.timeSignature === '3/4' || spec.timeSignature === '6/8' ? 12 : 16;
   const ext = spec.chordQuality === 'ninth' ? 2 : spec.chordQuality === 'seventh' ? 1 : 0;
 
-  const rh = makeRng(seed, 'harmony', variants.harmony || 0);
+  const rh = makeRng(`${seed}|${spec.prompt || ''}`, 'harmony', variants.harmony || 0);
+  const promptSeed = spec.prompt ? `${seed}|${spec.prompt}` : seed;
   const mainProg = makeProgression(spec, style, rh, ext, false);
   const bridgeProg = makeProgression(spec, style, rh, ext, true);
 
@@ -447,12 +448,13 @@ export function generateSong(
     const inten = clamp(baseInten * (0.72 + 0.28 * spec.energy), 0.18, 1);
 
     const resolveLayer = (k: 'bass' | 'chords' | 'pad' | 'arp' | 'lead') => {
+      // Never let genre/AI sectionOverrides re-enable an instrument excluded in Pure mode unless manually overridden per section index
+      if (exp[k] === false && idxOv?.[k] !== true) return false;
       if (typeof secOv?.[k] === 'boolean') return secOv[k]!;
-      if (exp[k] === false) return false;
       // Never let style.mul === 0 mute an instrument explicitly requested in the prompt!
       if (exp[k] === true) {
         if (k === 'lead' && (type === 'intro' || type === 'outro')) {
-          return Boolean(secOv?.lead ?? (isSoloOrPureLead || Boolean(spec.exactMelody?.length)));
+          return Boolean(secOv?.lead ?? true);
         }
         return baseLayers[k] > 0.05 || type === 'chorus' || type === 'verse' || Boolean(spec.exactMelody?.length);
       }
@@ -550,7 +552,7 @@ export function generateSong(
   };
 
   // Generate Drums (respecting time signature 3/4 & 6/8, customDrumPattern, or Damru kit patterns)
-  const rd = makeRng(seed, 'drums', variants.drums || 0);
+  const rd = makeRng(promptSeed, 'drums', variants.drums || 0);
   const useDamruPattern = spec.kit === 'damru' && !spec.customDrumPattern;
   const damruPat = {
     kick: 'X..x..X..x..X.x.',
@@ -663,8 +665,10 @@ export function generateSong(
   buildDrumEvents(song);
 
   // Bass (exact decoded bassline when provided, else groove approach pickups on chord transitions)
-  const rb = makeRng(seed, 'bass', variants.bass || 0);
-  const bassPat = spec.bassPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rb.pick(style.bass.rhythms));
+  const rb = makeRng(promptSeed, 'bass', variants.bass || 0);
+  const bassPat =
+    (stepsPerBar === 16 ? spec.bassPattern16 : undefined) ||
+    (stepsPerBar === 12 ? 'X...o...o...' : rb.pick(style.bass.rhythms));
   const grooveGenres = new Set(['neosoul', 'lofi', 'jazz', 'bossa', 'afrobeat', 'pop', 'boombap']);
   const bassSlidePatch =
     Boolean(style.bass.slide) ||
@@ -785,8 +789,10 @@ export function generateSong(
   }
 
   // Chords & Pad (polyphony-scaled velocity; pure Indian acoustic voicing when non-modern)
-  const rc = makeRng(seed, 'chords', variants.chords || 0);
-  const chordPat = spec.chordPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rc.pick(style.chords.rhythms));
+  const rc = makeRng(promptSeed, 'chords', variants.chords || 0);
+  const chordPat =
+    (stepsPerBar === 16 ? spec.chordPattern16 : undefined) ||
+    (stepsPerBar === 12 ? 'X...o...o...' : rc.pick(style.chords.rhythms));
   const chordsPatch = spec.patches.chords || style.chords.patch[0];
   const padPatch = spec.patches.pad || style.pad.patch[0];
   const isAcousticIndianMix = !spec.mixModern && Boolean(style.indian);
@@ -915,7 +921,7 @@ export function generateSong(
   }
 
   // Arp / Tanpura
-  const ra = makeRng(seed, 'arp', variants.arp || 0);
+  const ra = makeRng(promptSeed, 'arp', variants.arp || 0);
   const arpPatch = spec.patches.arp || style.arp.patch[0];
   for (const sec of sections) {
     if (!sec.layers.arp) continue;
@@ -983,7 +989,7 @@ export function generateSong(
   }
 
   // Lead (Exact Transcribed Melody OR Section-Aware Verse/Chorus AI Phrases OR Expressive Algorithmic Motifs)
-  const rl = makeRng(seed, 'lead', variants.lead || 0);
+  const rl = makeRng(promptSeed, 'lead', variants.lead || 0);
   const L = style.lead;
   const activeLeadPatch = spec.patches.lead || L.patch[0];
   const allowLeadGlide = GLIDE_PATCHES.has(activeLeadPatch);
@@ -1024,7 +1030,9 @@ export function generateSong(
     }
   };
 
-  if (spec.exactMelody && spec.exactMelody.length > 0) {
+  if (spec.explicitLayers?.lead === false) {
+    // Lead explicitly disabled (e.g. pure solo drum or solo bass spotlight)
+  } else if (spec.exactMelody && spec.exactMelody.length > 0) {
     const rawSorted = [...spec.exactMelody].sort((a, b) => a.step - b.step);
     const minStep = Math.max(0, rawSorted[0]?.step ?? 0);
     const barShift = minStep >= stepsPerBar ? Math.floor(minStep / stepsPerBar) * stepsPerBar : 0;
@@ -1187,14 +1195,15 @@ export function generateSong(
     }
   }
 
-  // FX transitions (suppressed in Original Only mode for pure cultural, acoustic, and drumless arrangements)
+  // FX transitions (suppressed in Pure/Original mode for single-instrument, cultural, acoustic, and drumless arrangements)
   const suppressFx =
     !spec.mixModern &&
     (style.indian ||
       CULTURAL_ACOUSTIC_KITS.has(spec.kit || '') ||
       CULTURAL_ACOUSTIC_LEADS.has(activeLeadPatch) ||
       spec.genre === 'classical' ||
-      spec.explicitLayers?.drums === false);
+      spec.explicitLayers?.drums === false ||
+      spec.explicitLayers?.pad === false);
   if (style.fx.length && !suppressFx) {
     sections.forEach((sec, i) => {
       const next = sections[i + 1];
