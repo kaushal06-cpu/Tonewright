@@ -42,6 +42,7 @@ import {
   generateBarMotifNotes,
   generateSong,
   nextChordCycleDegree,
+  pickPrimaryEditableTrack,
   rebuildDrums,
   songDurationSeconds,
   transposeManualNotes,
@@ -113,13 +114,13 @@ const LIB_STORAGE_KEY = 'tonewright-library-v2';
 
 function createDefaultMix(): Record<TrackId, TrackMixState> {
   return {
-    drums: { vol: 0.85, pan: 0, mute: false, solo: false },
-    bass: { vol: 0.84, pan: 0, mute: false, solo: false },
-    chords: { vol: 0.78, pan: -0.1, mute: false, solo: false },
-    pad: { vol: 0.65, pan: 0.1, mute: false, solo: false },
-    arp: { vol: 0.62, pan: 0.1, mute: false, solo: false },
-    lead: { vol: 0.84, pan: 0, mute: false, solo: false },
-    fx: { vol: 0.62, pan: 0, mute: false, solo: false },
+    drums: { vol: 0.9, pan: 0, mute: false, solo: false },
+    bass: { vol: 0.88, pan: 0, mute: false, solo: false },
+    chords: { vol: 0.84, pan: -0.1, mute: false, solo: false },
+    pad: { vol: 0.72, pan: 0.1, mute: false, solo: false },
+    arp: { vol: 0.76, pan: 0.1, mute: false, solo: false },
+    lead: { vol: 0.92, pan: 0, mute: false, solo: false },
+    fx: { vol: 0.68, pan: 0, mute: false, solo: false },
   };
 }
 
@@ -163,7 +164,7 @@ export default function App() {
   const [variants, setVariants] = useState<Record<string, number>>({ drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 });
   const [locks, setLocks] = useState<Partial<Record<TrackId, boolean>>>({});
   const [mix, setMix] = useState<Record<TrackId, TrackMixState>>(createDefaultMix);
-  const [master, setMaster] = useState(0.86);
+  const [master, setMaster] = useState(0.92);
   const [texLevel, setTexLevel] = useState(0.5);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [eq, setEq] = useState<EqState>({ bass: 1, mid: 0, treble: 1, preset: 'warm' });
@@ -208,8 +209,9 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
   const [sleepMinutes, setSleepMinutes] = useState(0);
 
-  // Media-to-Music Studio State (Audio/Video Song Decoder, Photo Scorer, Silent Video Frame Scorer)
+  // Media-to-Music Studio State (Audio/Video Song Decoder, YouTube URL Decoder, Photo Scorer, Silent Video Frame Scorer)
   const [uploadedMedia, setUploadedMedia] = useState<PreparedMediaPayload | null>(null);
+  const [youtubeUrlInput, setYoutubeUrlInput] = useState('');
   const [analyzingMedia, setAnalyzingMedia] = useState(false);
   const [analyzeMediaMsg, setAnalyzeMediaMsg] = useState('');
   const [mediaSceneSummary, setMediaSceneSummary] = useState('');
@@ -438,6 +440,11 @@ export default function App() {
       Engine.pause(snapshotRef.current);
       setPlaying(false);
     } else {
+      try {
+        void Engine.unlock();
+      } catch {
+        // audio unlocks on user gesture
+      }
       const startAt = Engine.cursor >= song.T - 1 ? 0 : Engine.cursor;
       Engine.play(snapshotRef.current, startAt);
       setPlaying(true);
@@ -499,7 +506,7 @@ export default function App() {
       );
 
       try {
-        Engine.ensureContext();
+        void Engine.unlock();
       } catch {
         // audio unlocks on user gesture
       }
@@ -696,6 +703,7 @@ export default function App() {
       setSelBeatSec(0);
 
       const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
+      setPianoRollTrack(pickPrimaryEditableTrack(nextSpec, built));
       const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
       Engine.play(nextSnap, 0);
       setPlaying(true);
@@ -731,6 +739,192 @@ export default function App() {
       }
     },
     [analyzingMedia, runMediaScoring, showToast]
+  );
+
+  const handleAnalyzeYouTubeUrl = useCallback(
+    async (urlOverride?: string) => {
+      const url = (urlOverride !== undefined ? urlOverride : youtubeUrlInput).trim();
+      if (!url || analyzingMedia) return;
+
+      setAnalyzingMedia(true);
+      setAnalyzeMediaMsg('Decoding multi-track audio, instruments & notes from YouTube URL...');
+      setStatusMsg({ text: 'Decoding YouTube audio tracks...', isErr: false });
+
+      try {
+        void Engine.unlock();
+      } catch {
+        // audio unlocks on user gesture
+      }
+
+      try {
+        const resp = await fetch('/api/analyze-youtube', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, bars: spec.bars, mixModern }),
+        });
+        const data = (await resp.json()) as {
+          plan?: (RawAIPlan & {
+            sceneSummary?: string;
+            detectedLanguageOrStyle?: string;
+            recommendedMixModern?: boolean;
+          }) | null;
+          videoInfo?: {
+            videoId: string;
+            canonicalUrl: string;
+            title: string;
+            channel: string;
+            thumbnailUrl?: string;
+          };
+          sources?: { title: string; url: string }[];
+          catalogMatch?: { title: string; artist: string; genre?: string; bpm?: number } | null;
+          warning?: string;
+          error?: string;
+        };
+        if (!resp.ok) {
+          throw new Error(data.error || `YouTube decoder failed (${resp.status})`);
+        }
+
+        const vInfo = data.videoInfo;
+        const freshSeed = newSeed();
+        const seedPrompt = [vInfo?.title, vInfo?.channel].filter(Boolean).join(' by ') || url;
+        // When AI decoded the YouTube track, build a clean neutral baseSpec so noisy YouTube titles
+        // (e.g. "Blue Eyes | Official HD") never inject accidental explicitLayers/patches before mergeAISpec.
+        const rawBase = data.plan
+          ? normalizeSpec({
+              ...parsePrompt('', { salt: freshSeed, mixModern }),
+              prompt: seedPrompt,
+              title: vInfo?.title || 'YouTube Track',
+              bars: spec.bars,
+            })
+          : parsePrompt(seedPrompt, { salt: freshSeed, mixModern });
+        let nextSpec = {
+          ...rawBase,
+          bars: spec.bars,
+          prompt: seedPrompt,
+          title: vInfo?.title || rawBase.title,
+        };
+
+        let summaryText = data.plan?.sceneSummary || `Decoded musical structure from ${vInfo?.title || url}.`;
+        const detectedBadge = data.plan?.detectedLanguageOrStyle || 'YouTube Multi-Track Decode';
+        const hasDecodedTracks = Boolean(
+          data.plan &&
+            ((Array.isArray(data.plan.exactMelody) && data.plan.exactMelody.length > 0) ||
+              (Array.isArray(data.plan.exactBass) && data.plan.exactBass.length > 0) ||
+              (Array.isArray(data.plan.exactChords) && data.plan.exactChords.length > 0))
+        );
+
+        if (data.plan) {
+          const planModern =
+            typeof data.plan.recommendedMixModern === 'boolean'
+              ? data.plan.recommendedMixModern
+              : mixModern;
+          if (typeof data.plan.recommendedMixModern === 'boolean') {
+            setMixModern(data.plan.recommendedMixModern);
+          }
+          const merged = mergeAISpec(nextSpec, data.plan);
+          nextSpec = applyMixModeToSpec({ ...merged, mixModern: planModern }, planModern);
+          if (data.plan.sceneSummary) {
+            summaryText = data.plan.sceneSummary;
+            nextSpec = { ...nextSpec, notes: data.plan.sceneSummary, prompt: data.plan.sceneSummary };
+          }
+          if (Array.isArray(data.sources) && data.sources.length > 0 && nextSpec.matchedSong) {
+            nextSpec = {
+              ...nextSpec,
+              matchedSong: {
+                ...nextSpec.matchedSong,
+                sourceUrl: vInfo?.canonicalUrl || nextSpec.matchedSong.sourceUrl,
+                sources: data.sources,
+              },
+            };
+          }
+          setSourceKind('ai');
+          setStatusMsg(
+            hasDecodedTracks
+              ? { text: '', isErr: false }
+              : {
+                  text: 'AI analyzed song metadata; full note-by-note tracks were unavailable for this link.',
+                  isErr: true,
+                }
+          );
+        } else {
+          if (data.catalogMatch) {
+            const cm = data.catalogMatch;
+            nextSpec = applyMixModeToSpec(
+              fillPatches(
+                normalizeSpec({
+                  ...nextSpec,
+                  title: cm.title || nextSpec.title,
+                  bpm: cm.bpm || nextSpec.bpm,
+                  arrangementStyle: 'modern_song',
+                  matchedSong: {
+                    title: cm.title,
+                    artist: cm.artist,
+                    sourceUrl: vInfo?.canonicalUrl,
+                  },
+                }),
+                `${seedPrompt}|${cm.title}`
+              ),
+              mixModern
+            );
+          }
+          setSourceKind('local');
+          setStatusMsg({
+            text: data.warning || 'Could not decode full YouTube audio tracks; composed fallback from metadata.',
+            isErr: true,
+          });
+        }
+
+        const preparedMedia: PreparedMediaPayload = {
+          kind: 'video',
+          fileName: vInfo?.title || 'YouTube Video',
+          mimeType: 'video/youtube',
+          sizeBytes: 0,
+          previewUrl: '',
+          youtubeUrl: vInfo?.canonicalUrl || url,
+          thumbnailUrl: vInfo?.thumbnailUrl,
+        };
+        setUploadedMedia((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return preparedMedia;
+        });
+
+        setPrompt(summaryText);
+        setMediaSceneSummary(summaryText);
+        setMediaDetectedStyle(detectedBadge);
+
+        if (nextSpec.exactMelody && nextSpec.exactMelody.length > 0) {
+          const formatted = formatNotesToString(nextSpec.exactMelody, 2);
+          if (formatted) setPastedNotesText(formatted);
+        }
+
+        const freshVariants = { drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 };
+        setSeed(freshSeed);
+        setSpec(nextSpec);
+        setVariants(freshVariants);
+        setDrumEdits({});
+        setManualNotes([]);
+        setSelBeatSec(0);
+
+        const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
+        setPianoRollTrack(pickPrimaryEditableTrack(nextSpec, built));
+        const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
+        Engine.play(nextSnap, 0);
+        setPlaying(true);
+        showToast(
+          data.plan && hasDecodedTracks
+            ? `Decoded "${nextSpec.title}" from YouTube`
+            : data.warning || `Loaded metadata fallback for "${nextSpec.title}"`
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Failed to decode YouTube URL.';
+        setStatusMsg({ text: message, isErr: true });
+        showToast(message);
+      } finally {
+        setAnalyzingMedia(false);
+        setAnalyzeMediaMsg('');
+      }
+    },
+    [youtubeUrlInput, analyzingMedia, spec.bars, mixModern, mix, master, texLevel, eq, regenerateSong, showToast]
   );
 
   const handleExportScoredVideo = useCallback(async () => {
@@ -776,93 +970,152 @@ export default function App() {
       setComposing(true);
       setStatusMsg({
         text: useGemini
-          ? 'Searching web for song lyrics, key, chords & exact melody notes...'
+          ? 'Composing arrangement (AI Producer + studio engine)...'
           : 'Generating arrangement from local music engine...',
         isErr: false,
       });
 
       try {
-        Engine.ensureContext();
+        void Engine.unlock();
       } catch {
         // audio unlocks on user gesture
       }
 
-      const freshSeed = newSeed();
-      let nextSpec = parsePrompt(text, { salt: freshSeed, mixModern });
-      if (!nextSpec.hasExplicitLength && !nextSpec.customSections?.length) {
-        nextSpec.bars = spec.bars;
-      }
-      nextSpec.prompt = text;
-
-      if (useGemini) {
-        try {
-          const resp = await fetch('/api/compose-plan', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt: text, bars: nextSpec.bars, mixModern }),
-          });
-          const data = (await resp.json()) as {
-            plan?: RawAIPlan | null;
-            sources?: { title: string; url: string }[];
-            fallback?: boolean;
-            warning?: string;
-            error?: string;
-          };
-          if (!resp.ok) {
-            throw new Error(data.error || `Server error (${resp.status})`);
-          }
-          if (data.plan) {
-            nextSpec = mergeAISpec(nextSpec, data.plan);
-            if (Array.isArray(data.sources) && data.sources.length > 0 && nextSpec.matchedSong) {
-              nextSpec = {
-                ...nextSpec,
-                matchedSong: {
-                  ...nextSpec.matchedSong,
-                  sources: data.sources,
-                },
-              };
-            }
-            if (nextSpec.exactMelody && nextSpec.exactMelody.length > 0) {
-              const formatted = formatNotesToString(nextSpec.exactMelody, 2);
-              if (formatted) setPastedNotesText(formatted);
-            }
-            setSourceKind('ai');
-            setStatusMsg({ text: '', isErr: false });
-          } else {
-            setSourceKind('local');
-            setStatusMsg({
-              text: data.warning || 'Composed using instant studio engine.',
-              isErr: false,
-            });
-          }
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : 'Composition planner failed.';
-          setStatusMsg({
-            text: `AI Composer unavailable (${message}). Using instant studio engine instead—or retry once resolved.`,
-            isErr: true,
-          });
-          setSourceKind('local');
+      try {
+        const freshSeed = newSeed();
+        let nextSpec = parsePrompt(text, { salt: freshSeed, mixModern });
+        if (!nextSpec.hasExplicitLength && !nextSpec.customSections?.length) {
+          nextSpec.bars = spec.bars;
         }
-      } else {
-        setSourceKind('local');
-        setStatusMsg({ text: '', isErr: false });
+        nextSpec.prompt = text;
+
+        if (useGemini) {
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), 45000);
+          try {
+            const resp = await fetch('/api/compose-plan', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prompt: text, bars: nextSpec.bars, mixModern }),
+              signal: ctrl.signal,
+            });
+            const rawBody = await resp.text();
+            let data: {
+              plan?: RawAIPlan | null;
+              sources?: { title: string; url: string }[];
+              catalogMatch?: { title: string; artist: string; genre?: string; bpm?: number } | null;
+              fallback?: boolean;
+              warning?: string;
+              error?: string;
+            } = {};
+            try {
+              data = rawBody ? JSON.parse(rawBody) : {};
+            } catch {
+              throw new Error(`Invalid server response (${resp.status})`);
+            }
+            if (!resp.ok) {
+              throw new Error(data.error || `Server error (${resp.status})`);
+            }
+            if (data.plan) {
+              nextSpec = mergeAISpec(nextSpec, data.plan);
+              if (Array.isArray(data.sources) && data.sources.length > 0 && nextSpec.matchedSong) {
+                nextSpec = {
+                  ...nextSpec,
+                  matchedSong: {
+                    ...nextSpec.matchedSong,
+                    sources: data.sources,
+                  },
+                };
+              }
+              if (nextSpec.exactMelody && nextSpec.exactMelody.length > 0) {
+                const formatted = formatNotesToString(nextSpec.exactMelody, 2);
+                if (formatted) setPastedNotesText(formatted);
+              }
+              setSourceKind('ai');
+              setStatusMsg({ text: '', isErr: false });
+            } else {
+              if (data.catalogMatch) {
+                const cm = data.catalogMatch;
+                const catGenreRaw = (cm.genre || '').toLowerCase();
+                let mappedGenre = nextSpec.genre;
+                if (/hip-?hop|rap/.test(catGenreRaw)) mappedGenre = 'trap';
+                else if (/dance|house|edm|electronic/.test(catGenreRaw)) mappedGenre = 'house';
+                else if (/r&b|soul/.test(catGenreRaw)) mappedGenre = 'neosoul';
+                else if (/jazz/.test(catGenreRaw)) mappedGenre = 'jazz';
+                else if (/classical/.test(catGenreRaw)) mappedGenre = 'classical';
+                else if (/pop|indian|punjabi|bollywood|regional|world/.test(catGenreRaw) && !/devotional|dakla|bhajan|classical/.test(text.toLowerCase())) {
+                  mappedGenre = 'pop';
+                }
+                const genreChanged = mappedGenre !== nextSpec.genre;
+                nextSpec = applyMixModeToSpec(
+                  fillPatches(
+                    normalizeSpec({
+                      ...nextSpec,
+                      title: cm.title || nextSpec.title,
+                      genre: mappedGenre,
+                      bpm: cm.bpm || nextSpec.bpm,
+                      patches: genreChanged ? {} : nextSpec.patches,
+                      kit: genreChanged ? '' : nextSpec.kit,
+                      arrangementStyle: 'modern_song',
+                      matchedSong: {
+                        title: cm.title,
+                        artist: cm.artist,
+                      },
+                    }),
+                    `${text}|${cm.title}`
+                  ),
+                  mixModern
+                );
+              }
+              setSourceKind('local');
+              setStatusMsg({
+                text: data.warning || 'Composed using instant studio engine.',
+                isErr: Boolean(data.warning && /quota|unavailable|empty|invalid|require/i.test(data.warning)),
+              });
+            }
+          } catch (err: unknown) {
+            const message =
+              err instanceof Error && err.name === 'AbortError'
+                ? 'AI request timed out'
+                : err instanceof Error
+                  ? err.message
+                  : 'Composition planner failed.';
+            setStatusMsg({
+              text: `AI Composer unavailable (${message}). Composed with studio engine.`,
+              isErr: true,
+            });
+            setSourceKind('local');
+          } finally {
+            window.clearTimeout(timer);
+          }
+        } else {
+          setSourceKind('local');
+          setStatusMsg({ text: '', isErr: false });
+        }
+
+        const freshVariants = { drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 };
+        setSeed(freshSeed);
+        setSpec(nextSpec);
+        setVariants(freshVariants);
+        setDrumEdits({});
+        setManualNotes([]);
+        setSelBeatSec(0);
+
+        const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
+        setPianoRollTrack(pickPrimaryEditableTrack(nextSpec, built));
+        const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
+        Engine.play(nextSnap, 0);
+        setPlaying(true);
+        showToast(`Playing "${nextSpec.title}"`);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Failed to compose arrangement.';
+        setStatusMsg({ text: message, isErr: true });
+        setPlaying(false);
+      } finally {
+        setComposing(false);
       }
-
-      const freshVariants = { drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 };
-      setSeed(freshSeed);
-      setSpec(nextSpec);
-      setVariants(freshVariants);
-      setDrumEdits({});
-      setManualNotes([]);
-      setSelBeatSec(0);
-
-      const built = regenerateSong(nextSpec, freshSeed, freshVariants, {}, []);
-      const nextSnap: StudioStateSnapshot = { spec: nextSpec, song: built, mix, master, tex: texLevel, eq };
-      Engine.play(nextSnap, 0);
-      setPlaying(true);
-      setComposing(false);
     },
-    [prompt, useGemini, mixModern, spec.bars, mix, master, texLevel, eq, regenerateSong]
+    [prompt, useGemini, mixModern, spec.bars, mix, master, texLevel, eq, regenerateSong, showToast]
   );
 
   const handleSurpriseMe = useCallback(async () => {
@@ -1323,7 +1576,7 @@ export default function App() {
     const nextV = st.variants || { drums: 0, bass: 0, chords: 0, arp: 0, lead: 0, harmony: 0 };
     const nextLocks = st.locks || {};
     const nextMix = st.mix || createDefaultMix();
-    const nextMaster = clamp(Number(st.master ?? 0.86), 0, 1);
+    const nextMaster = clamp(Number(st.master ?? 0.92), 0, 1);
     const nextTex = clamp(Number(st.tex ?? 0.5), 0, 1);
     const nextEq = st.eq || { bass: 0, mid: 0, treble: 0, preset: 'flat' };
     const nextEdits = st.edits || {};
@@ -1897,9 +2150,27 @@ export default function App() {
             exportingVideo={exportingScoredVideo}
             exportVideoPct={exportScoredVideoPct}
             videoElRef={videoPreviewRef}
+            youtubeUrlInput={youtubeUrlInput}
+            onChangeYoutubeUrl={setYoutubeUrlInput}
+            onAnalyzeYoutubeUrl={(url) => void handleAnalyzeYouTubeUrl(url)}
+            onClearYoutubeUrl={() => {
+              setYoutubeUrlInput('');
+              setUploadedMedia((prev) => {
+                if (!prev?.youtubeUrl) return prev;
+                setMediaSceneSummary('');
+                setMediaDetectedStyle('');
+                return null;
+              });
+              setStatusMsg({ text: '', isErr: false });
+            }}
             onUploadFile={(file) => void handleUploadMediaFile(file)}
             onReanalyzeMedia={() => {
-              if (uploadedMedia) void runMediaScoring(uploadedMedia);
+              if (!uploadedMedia) return;
+              if (uploadedMedia.youtubeUrl) {
+                void handleAnalyzeYouTubeUrl(uploadedMedia.youtubeUrl);
+              } else {
+                void runMediaScoring(uploadedMedia);
+              }
             }}
             onOpenNotesInKeys={() => {
               setKeyboardOpen(true);
@@ -1957,6 +2228,12 @@ export default function App() {
                 </span>
                 <span aria-hidden="true"> · </span>
                 <span>{song.bars} bars</span>
+                {(spec.tuningCents || 0) !== 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <span>A4={(440 * Math.pow(2, (spec.tuningCents || 0) / 1200)).toFixed(1)} Hz</span>
+                  </>
+                )}
               </p>
 
               <h1
@@ -2338,6 +2615,7 @@ export default function App() {
             <div id="keys-panel" className="scroll-mt-16 md:scroll-mt-6">
               <ComposerKeyboardPanel
                 spec={spec}
+                song={song}
                 activeTrack={pianoRollTrack}
                 eq={eq}
                 playing={playing}

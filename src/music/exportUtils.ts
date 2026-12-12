@@ -17,7 +17,7 @@ export function encodeWav(buffer: AudioBuffer, normalize = true): { bytes: Uint8
     if (b > peak) peak = b;
   }
 
-  const gain = normalize && peak > 0.001 ? Math.min(2.2, 0.92 / peak) : 1;
+  const gain = normalize && peak > 0.001 ? Math.min(4.0, 0.94 / peak) : 1;
   const dataSize = len * 2 * 2; // 16-bit stereo
   const bytes = new Uint8Array(44 + dataSize);
   const view = new DataView(bytes.buffer);

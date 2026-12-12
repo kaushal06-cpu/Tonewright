@@ -13,6 +13,7 @@ import type {
   TrackId,
 } from '../types/music';
 import { fillPatches, normalizeSpec } from './promptParser';
+import { findInstrumentItem } from './instrumentCatalog';
 import { DRUM_LANES, GLIDE_PATCHES, PROGS, STYLES, TRACKS, type StyleDef } from './styles';
 import {
   buildChord,
@@ -305,6 +306,26 @@ function finalizeSong(song: GeneratedSong): void {
 export function buildDrumEvents(song: GeneratedSong): void {
   const out: SongEvent[] = [];
   const spb = song.stepsPerBar || 16;
+  const primaryKit = song.spec.kit || STYLES[song.spec.genre]?.kit;
+  const secKits = (song.spec.secondaryKits || []).filter((k) => Boolean(k) && k !== primaryKit);
+
+  const pickKitForEvent = (lane: DrumLaneId, bi: number): string | undefined => {
+    if (secKits.length === 0) return undefined;
+    if (secKits.length === 1) {
+      // 2-kit ensemble: primary drives deep foundation (kick/snare), secondary colors treble/accents
+      if (lane === 'clap' || lane === 'perc' || lane === 'ohat' || (lane === 'hat' && bi % 2 === 1)) {
+        return secKits[0];
+      }
+      return primaryKit;
+    }
+    // 3+ kit ensemble (e.g. dhol + damru + tabla): weave all kits distinctly across rhythm lanes
+    if (lane === 'kick') return primaryKit;
+    if (lane === 'snare') return bi % 2 === 1 ? secKits[1] : primaryKit;
+    if (lane === 'clap' || lane === 'perc') return secKits[0];
+    if (lane === 'hat' || lane === 'ohat') return secKits[1];
+    return secKits[bi % secKits.length];
+  };
+
   for (const sec of song.sections) {
     if (!sec.layers.drums) continue;
     for (let bi = 0; bi < sec.bars; bi++) {
@@ -318,11 +339,13 @@ export function buildDrumEvents(song: GeneratedSong): void {
           if (!v) continue;
           if (fill && s >= fill.from && fill.mute.includes(lane)) continue;
           const t = base + s;
+          const kit = pickKitForEvent(lane, bi);
           out.push({
             t,
             d: 0.5,
             n: 0,
             lane,
+            ...(kit ? { kit } : {}),
             v: clamp(v * (lane === 'kick' ? 1 : 0.85 + 0.15 * sec.inten), 0.05, 0.95),
             track: 'drums',
           });
@@ -331,11 +354,13 @@ export function buildDrumEvents(song: GeneratedSong): void {
       if (fill) {
         for (const e of fill.events) {
           if (e.t >= spb) continue;
+          const kit = pickKitForEvent(e.lane, bi);
           out.push({
             t: base + e.t,
             d: 0.5,
             n: 0,
             lane: e.lane,
+            ...(kit ? { kit } : {}),
             v: clamp(e.v, 0.05, 0.95),
             p: e.p,
             track: 'drums',
@@ -382,6 +407,7 @@ const CULTURAL_ACOUSTIC_LEADS = new Set([
   'nadaswaram', 'pungi', 'shankh', 'sarangi', 'dilruba', 'ravanahatha', 'harmonium',
   'oud', 'kora', 'guzheng', 'pipa', 'erhu', 'saz', 'cimbalom', 'qanun', 'duduk', 'sheng',
   'panflute', 'didgeridoo', 'handpan', 'singingbowl', 'kalimba', 'marimba', 'bagpipes', 'nylon',
+  'tumbi', 'rabab', 'algoza', 'bouzouki', 'koto', 'shakuhachi', 'bandoneon',
 ]);
 
 export function generateSong(
@@ -426,9 +452,9 @@ export function generateSong(
       // Never let style.mul === 0 mute an instrument explicitly requested in the prompt!
       if (exp[k] === true) {
         if (k === 'lead' && (type === 'intro' || type === 'outro')) {
-          return Boolean(secOv?.lead ?? isSoloOrPureLead);
+          return Boolean(secOv?.lead ?? (isSoloOrPureLead || Boolean(spec.exactMelody?.length)));
         }
-        return baseLayers[k] > 0.05 || type === 'chorus' || type === 'verse';
+        return baseLayers[k] > 0.05 || type === 'chorus' || type === 'verse' || Boolean(spec.exactMelody?.length);
       }
       return baseLayers[k] > 0.1 && (style.mul[k] ?? 1) > 0;
     };
@@ -443,7 +469,7 @@ export function generateSong(
 
     const layers = {
       drums: drumsEnabled,
-      bass: resolveLayer('bass'),
+      bass: spec.exactBass?.length && exp.bass !== false ? true : resolveLayer('bass'),
       chords: resolveLayer('chords'),
       pad: resolveLayer('pad'),
       arp: resolveLayer('arp'),
@@ -597,8 +623,9 @@ export function generateSong(
     sections.forEach((sec, si) => {
       const inc = DRUM_INCLUDE[sec.type];
       const forceFullDrums =
-        (exp.drums === true && exp.lead === false) ||
+        exp.drums === true ||
         spec.kit === 'damru' ||
+        Boolean(spec.secondaryKits?.length) ||
         Boolean(spec.customDrumPattern);
       const hatMode = inc.hat === 'auto' ? (sec.inten > 0.62 ? 'dense' : 'lite') : inc.hat;
       const base: Record<DrumLaneId, number[]> = {
@@ -635,73 +662,139 @@ export function generateSong(
   applyDrumEdits(song, drumEdits);
   buildDrumEvents(song);
 
-  // Bass (with groove approach pickups on chord transitions)
+  // Bass (exact decoded bassline when provided, else groove approach pickups on chord transitions)
   const rb = makeRng(seed, 'bass', variants.bass || 0);
   const bassPat = spec.bassPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rb.pick(style.bass.rhythms));
   const grooveGenres = new Set(['neosoul', 'lofi', 'jazz', 'bossa', 'afrobeat', 'pop', 'boombap']);
   const bassSlidePatch =
-    Boolean(style.bass.slide) || spec.patches.bass === 'sub808' || spec.patches.bass === 'fretless';
-  for (const sec of sections) {
-    if (!sec.layers.bass) continue;
-    for (let bi = 0; bi < sec.bars; bi++) {
-      const ch = sec.chords[Math.floor(bi / sec.chordStepBars) % sec.chords.length];
-      const nextBar = bi + 1;
-      const nextCh =
-        nextBar < sec.bars
-          ? sec.chords[Math.floor(nextBar / sec.chordStepBars) % sec.chords.length]
-          : sec.chords[(Math.floor(bi / sec.chordStepBars) + 1) % sec.chords.length];
-      let lastBarNote: number | null = null;
-      let hasPickupStep = false;
-      for (let s = 0; s < stepsPerBar; s++) {
-        const h = hitAt(bassPat, s, bi, style, rb, spec.complexity, stepsPerBar);
-        if (!h) continue;
-        if (s >= stepsPerBar - 2) hasPickupStep = true;
-        const note = pickBassNote(style, ch, nextCh, Math.floor(s / 4), bi, rb);
-        const from =
-          bassSlidePatch && lastBarNote !== null && lastBarNote !== note && Math.abs(note - lastBarNote) <= 5
-            ? lastBarNote
-            : undefined;
-        tracks.bass.push({
-          t: (sec.start + bi) * stepsPerBar + s,
-          d: Math.max(0.5, h.d * style.bass.gate),
-          n: note,
-          v: clamp(h.v * (0.7 + 0.24 * sec.inten), 0.15, 0.88),
-          track: 'bass',
-          from,
-        });
-        lastBarNote = note;
-      }
+    Boolean(style.bass.slide) ||
+    spec.patches.bass === 'sub808' ||
+    spec.patches.bass === 'fretless' ||
+    spec.patches.bass === 'moogbass';
 
-      if (
-        !hasPickupStep &&
-        grooveGenres.has(spec.genre) &&
-        nextCh.rootPc !== ch.rootPc &&
-        sec.type !== 'outro' &&
-        rb.chance(0.45)
-      ) {
-        const lo = style.bass.range[0];
-        const hi = style.bass.range[1];
-        let nextRoot = nearestMidi(nextCh.rootPc, (lo + hi) / 2);
-        while (nextRoot < lo) nextRoot += 12;
-        while (nextRoot > hi) nextRoot -= 12;
-        const approachOffset = rb.chance(0.6) ? -2 : -1;
-        const pickupNote = clamp(nextRoot + approachOffset, lo, hi);
+  if (spec.exactBass && spec.exactBass.length > 0) {
+    const rawSortedBass = [...spec.exactBass].sort((a, b) => a.step - b.step);
+    const minBassStep = Math.max(0, rawSortedBass[0]?.step ?? 0);
+    const bassBarShift = minBassStep >= stepsPerBar ? Math.floor(minBassStep / stepsPerBar) * stepsPerBar : 0;
+    const sortedExactBass = rawSortedBass.map((n) => ({
+      ...n,
+      step: Math.max(0, n.step - bassBarShift),
+    }));
+    const maxBassStep = Math.max(...sortedExactBass.map((n) => n.step + n.durSteps));
+    const rawBassBars = Math.max(1, Math.ceil(maxBassStep / stepsPerBar));
+    const spanBars = rawBassBars <= 2 ? rawBassBars : rawBassBars <= 4 ? 4 : Math.ceil(rawBassBars / 2) * 2;
+    const spanSteps = spanBars * stepsPerBar;
+    let prevExactBassMidi: number | null = null;
+    let prevExactBassEnd = -999;
+
+    for (let offset = 0; offset < T; offset += spanSteps) {
+      for (let i = 0; i < sortedExactBass.length; i++) {
+        const note = sortedExactBass[i];
+        const absStep = offset + note.step;
+        if (absStep >= T) continue;
+
+        const secForStep =
+          sections.find((s) => absStep >= s.start * stepsPerBar && absStep < (s.start + s.bars) * stepsPerBar) ||
+          sections[0];
+        if (secForStep && !secForStep.layers.bass) continue;
+
+        const nextNote = sortedExactBass[i + 1];
+        const nextAbsStep = nextNote ? offset + nextNote.step : offset + spanSteps + (sortedExactBass[0]?.step ?? 0);
+        const gapToNext = Math.max(0.5, nextAbsStep - absStep);
+        const targetDur = Math.min(note.durSteps * 1.02, gapToNext * 0.96, T - absStep);
+        const midi = clamp(Math.round(note.midi), 24, 72);
+        const secScale = secForStep ? 0.8 + 0.2 * secForStep.inten : 1;
+
+        const canGlide =
+          bassSlidePatch &&
+          prevExactBassMidi !== null &&
+          prevExactBassMidi !== midi &&
+          Math.abs(midi - prevExactBassMidi) <= 5 &&
+          absStep - prevExactBassEnd <= 2;
+
         tracks.bass.push({
-          t: (sec.start + bi) * stepsPerBar + (stepsPerBar - 1),
-          d: 0.95,
-          n: pickupNote,
-          v: clamp(0.44 * (0.75 + 0.25 * sec.inten), 0.18, 0.56),
+          t: absStep,
+          d: Math.max(0.5, targetDur),
+          n: midi,
+          v: clamp(note.vel * secScale, 0.22, 0.9),
           track: 'bass',
-          from: bassSlidePatch && lastBarNote !== null ? lastBarNote : undefined,
+          from: canGlide ? prevExactBassMidi ?? undefined : undefined,
         });
+
+        prevExactBassMidi = midi;
+        prevExactBassEnd = absStep + Math.max(0.5, targetDur);
+      }
+    }
+  } else {
+    for (const sec of sections) {
+      if (!sec.layers.bass) continue;
+      for (let bi = 0; bi < sec.bars; bi++) {
+        const ch = sec.chords[Math.floor(bi / sec.chordStepBars) % sec.chords.length];
+        const nextBar = bi + 1;
+        const nextCh =
+          nextBar < sec.bars
+            ? sec.chords[Math.floor(nextBar / sec.chordStepBars) % sec.chords.length]
+            : sec.chords[(Math.floor(bi / sec.chordStepBars) + 1) % sec.chords.length];
+        let lastBarNote: number | null = null;
+        let hasPickupStep = false;
+        for (let s = 0; s < stepsPerBar; s++) {
+          const h = hitAt(bassPat, s, bi, style, rb, spec.complexity, stepsPerBar);
+          if (!h) continue;
+          if (s >= stepsPerBar - 2) hasPickupStep = true;
+          const note = pickBassNote(style, ch, nextCh, Math.floor(s / 4), bi, rb);
+          const from =
+            bassSlidePatch && lastBarNote !== null && lastBarNote !== note && Math.abs(note - lastBarNote) <= 5
+              ? lastBarNote
+              : undefined;
+          tracks.bass.push({
+            t: (sec.start + bi) * stepsPerBar + s,
+            d: Math.max(0.5, h.d * style.bass.gate),
+            n: note,
+            v: clamp(h.v * (0.7 + 0.24 * sec.inten), 0.15, 0.88),
+            track: 'bass',
+            from,
+          });
+          lastBarNote = note;
+        }
+
+        if (
+          !hasPickupStep &&
+          grooveGenres.has(spec.genre) &&
+          nextCh.rootPc !== ch.rootPc &&
+          sec.type !== 'outro' &&
+          rb.chance(0.45)
+        ) {
+          const lo = style.bass.range[0];
+          const hi = style.bass.range[1];
+          let nextRoot = nearestMidi(nextCh.rootPc, (lo + hi) / 2);
+          while (nextRoot < lo) nextRoot += 12;
+          while (nextRoot > hi) nextRoot -= 12;
+          const approachOffset = rb.chance(0.6) ? -2 : -1;
+          const pickupNote = clamp(nextRoot + approachOffset, lo, hi);
+          tracks.bass.push({
+            t: (sec.start + bi) * stepsPerBar + (stepsPerBar - 1),
+            d: 0.95,
+            n: pickupNote,
+            v: clamp(0.44 * (0.75 + 0.25 * sec.inten), 0.18, 0.56),
+            track: 'bass',
+            from: bassSlidePatch && lastBarNote !== null ? lastBarNote : undefined,
+          });
+        }
       }
     }
   }
 
-  // Chords & Pad (polyphony-scaled velocity so 9th chords blend with silky clarity)
+  // Chords & Pad (polyphony-scaled velocity; pure Indian acoustic voicing when non-modern)
   const rc = makeRng(seed, 'chords', variants.chords || 0);
   const chordPat = spec.chordPattern16 || (stepsPerBar === 12 ? 'X...o...o...' : rc.pick(style.chords.rhythms));
+  const chordsPatch = spec.patches.chords || style.chords.patch[0];
+  const padPatch = spec.patches.pad || style.pad.patch[0];
+  const isAcousticIndianMix = !spec.mixModern && Boolean(style.indian);
+  const isPluckedIndianChords =
+    isAcousticIndianMix && (chordsPatch === 'sitar' || chordsPatch === 'sarod' || chordsPatch === 'veena' || chordsPatch === 'santoor');
   let prevVoicing: { avg: number } | null = null;
+  let prevChordPluckMidi: number | null = null;
+
   for (const sec of sections) {
     for (let bi = 0; bi < sec.bars; bi++) {
       const ch = sec.chords[Math.floor(bi / sec.chordStepBars) % sec.chords.length];
@@ -711,7 +804,49 @@ export function generateSong(
       const voiceGainScale = 1 / Math.sqrt(Math.max(1, voiced.notes.length / 3));
 
       if (sec.layers.chords) {
-        if (style.chords.mode === 'broken') {
+        if (isPluckedIndianChords) {
+          // Authentic call-and-response sitar/sarod/santoor mizrab accompaniment in raga scale rather than blocky Western chords
+          const rootMid = nearestMidi(ch.rootPc, 60);
+          const scInts = ch.ints;
+          const motifSteps =
+            stepsPerBar === 12
+              ? [
+                  { s: 0, iv: 0, d: 3.2, v: 0.72 },
+                  { s: 4, iv: scInts[2] ?? 7, d: 2.6, v: 0.64 },
+                  { s: 8, iv: scInts[1] ?? 3, d: 2.8, v: 0.66 },
+                ]
+              : bi % 2 === 0
+                ? [
+                    { s: 0, iv: 0, d: 3.4, v: 0.72 },
+                    { s: 4, iv: scInts[1] ?? 3, d: 2.5, v: 0.64 },
+                    { s: 6, iv: scInts[2] ?? 7, d: 2.8, v: 0.68 },
+                    { s: 10, iv: 12, d: 3.2, v: 0.7 },
+                    { s: 13, iv: scInts[2] ?? 7, d: 2.2, v: 0.62 },
+                  ]
+                : [
+                    { s: 0, iv: 12, d: 3.2, v: 0.72 },
+                    { s: 4, iv: scInts[2] ?? 7, d: 2.6, v: 0.66 },
+                    { s: 8, iv: scInts[1] ?? 3, d: 2.6, v: 0.64 },
+                    { s: 12, iv: 0, d: 3.4, v: 0.7 },
+                  ];
+          for (const m of motifSteps) {
+            const midi = rootMid + m.iv;
+            const from =
+              prevChordPluckMidi !== null && prevChordPluckMidi !== midi && Math.abs(midi - prevChordPluckMidi) <= 7
+                ? prevChordPluckMidi
+                : undefined;
+            tracks.chords.push({
+              t: barStart + m.s,
+              d: m.d,
+              n: midi,
+              v: clamp(m.v * style.chords.vel * (0.72 + 0.25 * sec.inten), 0.24, 0.76),
+              track: 'chords',
+              from,
+              pan: 0,
+            });
+            prevChordPluckMidi = midi;
+          }
+        } else if (style.chords.mode === 'broken') {
           const cell = style.chords.cells ? rc.pick(style.chords.cells) : [0, 2, 1, 2];
           for (let s = 0; s < stepsPerBar; s += 2) {
             const idx = cell[(s / 2) % cell.length] % voiced.notes.length;
@@ -727,14 +862,18 @@ export function generateSong(
           for (let s = 0; s < stepsPerBar; s++) {
             const h = hitAt(chordPat, s, bi, style, rc, spec.complexity, stepsPerBar);
             if (!h) continue;
-            const spread = voiced.notes.length > 1 ? 0.24 : 0;
-            voiced.notes.forEach((n, ni) => {
-              const frac = voiced.notes.length > 1 ? (ni / (voiced.notes.length - 1)) * 2 - 1 : 0;
+            const activeNotes =
+              isAcousticIndianMix && chordsPatch === 'harmonium'
+                ? [nearestMidi(spec.keyPc, 55), nearestMidi(spec.keyPc, 55) + 7]
+                : voiced.notes;
+            const spread = !isAcousticIndianMix && activeNotes.length > 1 ? 0.24 : 0;
+            activeNotes.forEach((n, ni) => {
+              const frac = activeNotes.length > 1 ? (ni / (activeNotes.length - 1)) * 2 - 1 : 0;
               tracks.chords.push({
-                t: barStart + s + ni * style.chords.strum,
+                t: barStart + s + (isAcousticIndianMix ? 0 : ni * style.chords.strum),
                 d: Math.max(0.75, h.d * style.chords.gate),
                 n,
-                v: clamp(h.v * style.chords.vel * voiceGainScale * (0.66 + 0.26 * sec.inten), 0.14, 0.76),
+                v: clamp(h.v * style.chords.vel * voiceGainScale * (0.66 + 0.26 * sec.inten), 0.14, 0.74),
                 track: 'chords',
                 pan: frac * spread,
               });
@@ -744,18 +883,33 @@ export function generateSong(
       }
 
       if (sec.layers.pad && bi % sec.chordStepBars === 0) {
-        const padNotes = voiced.notes.slice(0, 3).map((n) => (n < 54 ? n + 12 : n));
         const dur = sec.chordStepBars * stepsPerBar;
-        padNotes.forEach((n, ni) => {
-          tracks.pad.push({
-            t: barStart,
-            d: dur * 0.96,
-            n,
-            v: clamp(style.pad.vel * (0.62 + 0.28 * sec.inten), 0.14, 0.62),
-            track: 'pad',
-            pan: (ni - 1) * 0.35,
+        if (isAcousticIndianMix && (padPatch === 'harmonium' || padPatch === 'shrutibox')) {
+          // Authentic sustained Harmonium Sa-Pa acoustic drone / swara cushion (centered, zero ping-pong stereo split)
+          const sa = nearestMidi(spec.keyPc, 55);
+          [sa, sa + 7].forEach((n, ni) => {
+            tracks.pad.push({
+              t: barStart,
+              d: dur * 0.94,
+              n,
+              v: clamp(style.pad.vel * (ni === 0 ? 0.78 : 0.62) * (0.66 + 0.26 * sec.inten), 0.18, 0.56),
+              track: 'pad',
+              pan: 0,
+            });
           });
-        });
+        } else {
+          const padNotes = voiced.notes.slice(0, 3).map((n) => (n < 54 ? n + 12 : n));
+          padNotes.forEach((n, ni) => {
+            tracks.pad.push({
+              t: barStart,
+              d: dur * 0.96,
+              n,
+              v: clamp(style.pad.vel * (0.62 + 0.28 * sec.inten), 0.14, 0.62),
+              track: 'pad',
+              pan: isAcousticIndianMix ? 0 : (ni - 1) * 0.35,
+            });
+          });
+        }
       }
     }
   }
@@ -774,11 +928,11 @@ export function generateSong(
         [pa, sa + 12, sa + 12, sa].forEach((n, i) => {
           tracks.arp.push({
             t: barStart + i * tanpuraStride,
-            d: 6,
+            d: 14,
             n,
-            v: style.arp.vel,
+            v: clamp(style.arp.vel * 0.78, 0.32, 0.48),
             track: 'arp',
-            pan: (i % 2 === 0 ? -1 : 1) * 0.18,
+            pan: 0,
           });
         });
       }
@@ -871,21 +1025,55 @@ export function generateSong(
   };
 
   if (spec.exactMelody && spec.exactMelody.length > 0) {
-    const maxStep = Math.max(...spec.exactMelody.map((n) => n.step + n.durSteps));
-    const spanBars = Math.max(4, Math.ceil(maxStep / stepsPerBar / 4) * 4);
+    const rawSorted = [...spec.exactMelody].sort((a, b) => a.step - b.step);
+    const minStep = Math.max(0, rawSorted[0]?.step ?? 0);
+    const barShift = minStep >= stepsPerBar ? Math.floor(minStep / stepsPerBar) * stepsPerBar : 0;
+    const sortedExact = rawSorted.map((n) => ({
+      ...n,
+      step: Math.max(0, n.step - barShift),
+    }));
+    const maxStep = Math.max(...sortedExact.map((n) => n.step + n.durSteps));
+    const rawBars = Math.max(1, Math.ceil(maxStep / stepsPerBar));
+    const spanBars = rawBars <= 2 ? rawBars : rawBars <= 4 ? 4 : Math.ceil(rawBars / 2) * 2;
     const spanSteps = spanBars * stepsPerBar;
+    let prevExactMidi: number | null = null;
+    let prevExactEnd = -999;
+
     for (let offset = 0; offset < T; offset += spanSteps) {
-      for (const note of spec.exactMelody) {
+      for (let i = 0; i < sortedExact.length; i++) {
+        const note = sortedExact[i];
         const absStep = offset + note.step;
         if (absStep >= T) continue;
-        const clampedDur = Math.min(note.durSteps, T - absStep);
+
+        const nextNote = sortedExact[i + 1];
+        const nextAbsStep = nextNote ? offset + nextNote.step : offset + spanSteps + (sortedExact[0]?.step ?? 0);
+        const gapToNext = Math.max(0.5, nextAbsStep - absStep);
+        const targetDur = Math.min(note.durSteps * 1.04, gapToNext * 0.96, T - absStep);
+        const midi = clamp(Math.round(note.midi), 24, 108);
+
+        const secForStep =
+          sections.find((s) => absStep >= s.start * stepsPerBar && absStep < (s.start + s.bars) * stepsPerBar) ||
+          sections[0];
+        const secScale = secForStep ? 0.84 + 0.16 * secForStep.inten : 1;
+
+        const canGlide =
+          allowLeadGlide &&
+          prevExactMidi !== null &&
+          prevExactMidi !== midi &&
+          Math.abs(midi - prevExactMidi) <= 5 &&
+          absStep - prevExactEnd <= 2;
+
         tracks.lead.push({
           t: absStep,
-          d: Math.max(0.5, clampedDur),
-          n: clamp(Math.round(note.midi), 24, 108),
-          v: clamp(note.vel, 0.25, 0.96),
+          d: Math.max(0.5, targetDur),
+          n: midi,
+          v: clamp(note.vel * secScale, 0.25, 0.92),
           track: 'lead',
+          from: canGlide ? prevExactMidi ?? undefined : undefined,
         });
+
+        prevExactMidi = midi;
+        prevExactEnd = absStep + Math.max(0.5, targetDur);
       }
     }
   } else if (pool.length > 0 && (spec.verseLeadPhrase?.length || spec.chorusLeadPhrase?.length || spec.leadPhrase?.length)) {
@@ -1153,4 +1341,104 @@ export function generateBarMotifNotes(
     };
   });
 }
+
+export interface TrackKeyboardDefaults {
+  instrumentId: string;
+  patchId: string;
+  baseOctave: number; // 1..5 (spans C1-C4 up to C5-C8 on desktop)
+  mobileOctave: number; // 1..6 (Oct 1 .. Oct 6)
+  pianoRollOctave: number; // 1..6
+  quantizeSteps: 1 | 2 | 4;
+}
+
+export function pickPrimaryEditableTrack(
+  spec: CompositionSpec,
+  song: GeneratedSong
+): ManualNoteEdit['track'] {
+  if (spec.exactMelody?.length && song.tracks.lead.length > 0) return 'lead';
+  const explicitOrder: ManualNoteEdit['track'][] = ['lead', 'chords', 'arp', 'bass'];
+  for (const track of explicitOrder) {
+    if (spec.explicitLayers?.[track] === true && song.tracks[track].length > 0) {
+      return track;
+    }
+  }
+  for (const track of explicitOrder) {
+    if (song.tracks[track].length > 0 && spec.explicitLayers?.[track] !== false) {
+      return track;
+    }
+  }
+  return 'lead';
+}
+
+export function computeTrackKeyboardDefaults(
+  spec: CompositionSpec,
+  song: GeneratedSong,
+  track: ManualNoteEdit['track']
+): TrackKeyboardDefaults {
+  const genreStyle = STYLES[spec.genre] || STYLES.pop;
+  const patchId =
+    spec.patches?.[track] ||
+    genreStyle[track]?.patch?.[0] ||
+    (track === 'bass' ? 'sub808' : 'piano');
+
+  const instrumentItem = findInstrumentItem(patchId) || findInstrumentItem('piano');
+  const instrumentId = instrumentItem?.id || 'piano';
+
+  const events = song.tracks[track] || [];
+  let mobileOctave: number;
+  let quantizeSteps: 1 | 2 | 4;
+
+  if (events.length > 0) {
+    const pitches = events.map((e) => clamp(Math.round(e.n), 24, 108)).sort((a, b) => a - b);
+    const medianMidi = pitches[Math.floor(pitches.length / 2)];
+    mobileOctave = clamp(Math.round((medianMidi - 5) / 12) - 1, 1, 6);
+
+    const sample = [...events].sort((a, b) => a.t - b.t).slice(0, 48);
+    const uniqueSteps: number[] = [];
+    for (const ev of sample) {
+      if (uniqueSteps.length === 0 || Math.abs(ev.t - uniqueSteps[uniqueSteps.length - 1]) > 0.1) {
+        uniqueSteps.push(ev.t);
+      }
+    }
+    let oddSubdivCount = 0;
+    for (const st of uniqueSteps) {
+      if (Math.round(st * 2) % 4 !== 0) oddSubdivCount++;
+    }
+    const iois: number[] = [];
+    for (let i = 1; i < uniqueSteps.length; i++) {
+      iois.push(uniqueSteps[i] - uniqueSteps[i - 1]);
+    }
+    iois.sort((a, b) => a - b);
+    const medianIoi = iois.length > 0 ? iois[Math.floor(iois.length / 2)] : 2;
+    const durs = sample.map((e) => e.d).sort((a, b) => a - b);
+    const medianDur = durs[Math.floor(durs.length / 2)] ?? 2;
+
+    if (
+      track === 'arp' ||
+      (uniqueSteps.length >= 4 && oddSubdivCount / uniqueSteps.length > 0.24) ||
+      medianIoi <= 1.35 ||
+      medianDur <= 1.25
+    ) {
+      quantizeSteps = 1;
+    } else if (medianDur >= 3.5 && medianIoi >= 3.5) {
+      quantizeSteps = 4;
+    } else {
+      quantizeSteps = 2;
+    }
+  } else {
+    mobileOctave = track === 'bass' ? 2 : track === 'chords' ? 3 : 4;
+    quantizeSteps = track === 'arp' ? 1 : track === 'chords' ? 4 : 2;
+  }
+
+  const baseOctave = clamp(mobileOctave - 1, 1, 5);
+  return {
+    instrumentId,
+    patchId,
+    baseOctave,
+    mobileOctave,
+    pianoRollOctave: mobileOctave,
+    quantizeSteps,
+  };
+}
+
 

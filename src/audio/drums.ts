@@ -298,45 +298,50 @@ function damruStrike(
   dec: number,
   gain: number
 ) {
-  // Two-headed goatskin hourglass membrane resonance (pitch glides with wrist squeeze/release)
-  const o1 = ctx.createOscillator();
-  o1.type = 'triangle';
-  o1.frequency.setValueAtTime(fStart, when);
-  o1.frequency.exponentialRampToValueAtTime(fMid, when + 0.028);
-  o1.frequency.exponentialRampToValueAtTime(fEnd, when + Math.min(dec, 0.12));
+  // Modal stretched-goatskin hourglass membrane (circular membrane modes 1.0, 1.59, 2.14)
+  // with signature cord-squeeze pitch dip & rebound
+  const waist = biq(ctx, 'peaking', 490, 1.8);
+  waist.gain.value = 4.2;
 
-  const o2 = ctx.createOscillator();
-  o2.type = 'sine';
-  o2.frequency.setValueAtTime(fStart * 1.92, when);
-  o2.frequency.exponentialRampToValueAtTime(fEnd * 1.85, when + Math.min(dec, 0.09));
+  const modes: [number, number, number][] = [
+    [1.0, 0.72, 1.0],
+    [1.59, 0.28, 0.68],
+    [2.14, 0.14, 0.45],
+  ];
 
-  const bp = biq(ctx, 'peaking', fEnd * 1.1, 1.4);
-  bp.gain.value = 4.0;
+  modes.forEach(([ratio, amp, decScale]) => {
+    const mDec = dec * decScale;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(fStart * ratio, when);
+    o.frequency.exponentialRampToValueAtTime(fMid * ratio, when + 0.032);
+    o.frequency.exponentialRampToValueAtTime(fEnd * ratio, when + Math.min(mDec, 0.13));
 
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, when);
-  g.gain.linearRampToValueAtTime(gain, when + 0.0025);
-  g.gain.exponentialRampToValueAtTime(0.00015, when + dec);
-  g.gain.linearRampToValueAtTime(0, when + dec + 0.018);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(gain * amp, when + 0.0022);
+    g.gain.exponentialRampToValueAtTime(0.00015, when + mDec);
+    g.gain.linearRampToValueAtTime(0, when + mDec + 0.016);
 
-  o1.connect(gainNode(ctx, 0.74)).connect(bp);
-  o2.connect(gainNode(ctx, 0.28)).connect(bp);
-  bp.connect(g);
-  g.connect(dst);
-  o1.start(when);
-  o1.stop(when + dec + 0.03);
-  o2.start(when);
-  o2.stop(when + dec + 0.03);
+    o.connect(g);
+    g.connect(waist);
+    o.start(when);
+    o.stop(when + mDec + 0.028);
+  });
 
-  // Crisp knotted cord / skin transient tap
+  waist.connect(dst);
+
+  // Crisp knotted cotton-cord pellet snap against dry goatskin
   const n = noiseSrc(ctx, when, 0.022, true);
-  const f = biq(ctx, 'bandpass', 2100, 1.3);
+  const hp = biq(ctx, 'highpass', 1100, 0.7);
+  const f = biq(ctx, 'bandpass', 2550, 1.45);
   const ng = ctx.createGain();
   ng.gain.setValueAtTime(0.0001, when);
-  ng.gain.linearRampToValueAtTime(gain * 0.42, when + 0.0018);
+  ng.gain.linearRampToValueAtTime(gain * 0.44, when + 0.0015);
   ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.014);
   ng.gain.linearRampToValueAtTime(0, when + 0.018);
-  n.connect(f);
+  n.connect(hp);
+  hp.connect(f);
   f.connect(ng);
   ng.connect(dst);
 }
@@ -344,25 +349,173 @@ function damruStrike(
 function damruStroke(ctx: BaseAudioContext, dst: AudioNode, t: number, v: number, lane: DrumLaneId) {
   if (lane === 'kick') {
     // Deep squeezing Ge stroke (hourglass pitch dip & rebound)
-    damruStrike(ctx, dst, t, 310, 178, 228, 0.19, v * 0.68);
+    damruStrike(ctx, dst, t, 315, 172, 224, 0.21, v * 0.86);
   } else if (lane === 'snare') {
     // Open resonant Dha stroke
-    damruStrike(ctx, dst, t, 380, 265, 290, 0.15, v * 0.62);
+    damruStrike(ctx, dst, t, 385, 260, 288, 0.16, v * 0.78);
   } else if (lane === 'clap') {
-    // Signature Damru twin-pellet double tap (~36ms between front and back head strikes)
-    damruStrike(ctx, dst, t, 430, 310, 345, 0.095, v * 0.52);
-    damruStrike(ctx, dst, t + 0.036, 470, 340, 375, 0.09, v * 0.44);
+    // Signature Damru twin-pellet double tap (~38ms asymmetric front/back head bounce)
+    damruStrike(ctx, dst, t, 435, 305, 342, 0.105, v * 0.72);
+    damruStrike(ctx, dst, t + 0.038, 478, 342, 378, 0.098, v * 0.64);
   } else if (lane === 'hat') {
     // Crisp knotted pellet tap
-    damruStrike(ctx, dst, t, 560, 410, 430, 0.055, v * 0.44);
+    damruStrike(ctx, dst, t, 560, 410, 432, 0.06, v * 0.58);
   } else if (lane === 'ohat') {
-    // Open woody ring
-    damruStrike(ctx, dst, t, 420, 355, 365, 0.22, v * 0.48);
+    // Open hourglass woody ring
+    damruStrike(ctx, dst, t, 425, 352, 368, 0.24, v * 0.64);
   } else {
-    // Rapid wrist-roll triple flutter
-    damruStrike(ctx, dst, t, 420, 315, 340, 0.075, v * 0.36);
-    damruStrike(ctx, dst, t + 0.034, 460, 345, 370, 0.075, v * 0.46);
-    damruStrike(ctx, dst, t + 0.068, 510, 385, 405, 0.095, v * 0.56);
+    // Rapid Shiva wrist-roll triple flutter
+    damruStrike(ctx, dst, t, 420, 312, 338, 0.08, v * 0.52);
+    damruStrike(ctx, dst, t + 0.036, 462, 344, 372, 0.08, v * 0.64);
+    damruStrike(ctx, dst, t + 0.074, 512, 384, 408, 0.105, v * 0.76);
+  }
+}
+
+function tablaStroke(ctx: BaseAudioContext, dst: AudioNode, t: number, v: number, lane: DrumLaneId) {
+  // Bayan (left copper/clay kettle bass drum): upward palm-heel pressure slide ("Ge" / "Ghe")
+  const bayanGe = (when: number, gain: number, slideTop = 144, rest = 92, dec = 0.36) => {
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(84, when);
+    o.frequency.exponentialRampToValueAtTime(slideTop, when + 0.058);
+    o.frequency.exponentialRampToValueAtTime(rest, when + 0.21);
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(168, when);
+    o2.frequency.exponentialRampToValueAtTime(slideTop * 1.96, when + 0.055);
+    o2.frequency.exponentialRampToValueAtTime(rest * 1.92, when + 0.18);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(gain, when + 0.009);
+    g.gain.exponentialRampToValueAtTime(gain * 0.48, when + 0.085);
+    g.gain.exponentialRampToValueAtTime(0.00015, when + dec);
+    g.gain.linearRampToValueAtTime(0, when + dec + 0.02);
+
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.0001, when);
+    g2.gain.linearRampToValueAtTime(gain * 0.22, when + 0.008);
+    g2.gain.exponentialRampToValueAtTime(0.0001, when + dec * 0.65);
+
+    o.connect(g).connect(dst);
+    o2.connect(g2).connect(dst);
+    o.start(when);
+    o.stop(when + dec + 0.03);
+    o2.start(when);
+    o2.stop(when + dec * 0.72);
+
+    // Warm heel-of-hand parchment thud
+    const thud = noiseSrc(ctx, when, 0.024, true);
+    const lpf = biq(ctx, 'bandpass', 420, 1.1);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, when);
+    tg.gain.linearRampToValueAtTime(gain * 0.2, when + 0.004);
+    tg.gain.exponentialRampToValueAtTime(0.0001, when + 0.02);
+    thud.connect(lpf).connect(tg).connect(dst);
+  };
+
+  // Dry muted Bayan slap ("Ka" / "Kat")
+  const bayanKa = (when: number, gain: number) => {
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(195, when);
+    o.frequency.exponentialRampToValueAtTime(118, when + 0.028);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(gain * 0.45, when + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 0.055);
+    o.connect(g).connect(dst);
+    o.start(when);
+    o.stop(when + 0.07);
+
+    const n = noiseSrc(ctx, when, 0.026, true);
+    const hp = biq(ctx, 'bandpass', 1850, 1.3);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, when);
+    ng.gain.linearRampToValueAtTime(gain * 0.56, when + 0.002);
+    ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.022);
+    n.connect(hp).connect(ng).connect(dst);
+  };
+
+  // Dayan (right sheesham-wood drum with black Syahi iron paste giving bell-like harmonic 2f & 3f ring)
+  const dayanStroke = (
+    when: number,
+    fBase: number,
+    dec: number,
+    gain: number,
+    mode: 'na' | 'tin' | 'te'
+  ) => {
+    // Syahi suppresses mode 1f on rim-struck Na/Ta while making harmonic 2f & 3f sing clearly!
+    const partials: [number, number, number][] =
+      mode === 'na'
+        ? [
+            [1.0, 0.34, 0.55],
+            [2.0, 0.62, 1.0],
+            [2.98, 0.24, 0.72],
+            [4.02, 0.08, 0.4],
+          ]
+        : mode === 'tin'
+          ? [
+              [1.0, 0.56, 0.92],
+              [2.0, 0.44, 0.88],
+              [2.97, 0.16, 0.58],
+            ]
+          : [
+              [1.0, 0.42, 0.24],
+              [1.82, 0.24, 0.18],
+            ];
+
+    partials.forEach(([ratio, amp, dScale]) => {
+      const pDec = Math.max(0.035, dec * dScale);
+      const pf = fBase * ratio;
+      if (pf > 9500) return;
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(pf * 1.05, when);
+      o.frequency.exponentialRampToValueAtTime(pf, when + 0.018);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(gain * amp, when + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.00015, when + pDec);
+      g.gain.linearRampToValueAtTime(0, when + pDec + 0.016);
+      o.connect(g).connect(dst);
+      o.start(when);
+      o.stop(when + pDec + 0.025);
+    });
+
+    // Crisp fingertip kinar / syahi skin snap
+    const snapHz = mode === 'na' ? 3100 : mode === 'tin' ? 2450 : 1950;
+    const n = noiseSrc(ctx, when, 0.02, true);
+    const bp = biq(ctx, 'bandpass', snapHz, 1.5);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, when);
+    ng.gain.linearRampToValueAtTime(gain * (mode === 'te' ? 0.34 : 0.24), when + 0.0015);
+    ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.013);
+    n.connect(bp).connect(ng).connect(dst);
+  };
+
+  if (lane === 'kick') {
+    // Open Bayan Ge bass bounce
+    bayanGe(t, v * 0.9, 142, 92, 0.38);
+  } else if (lane === 'snare') {
+    // Classic Dha: resonant Bayan Ge + crisp ringing Dayan Na
+    bayanGe(t, v * 0.72, 134, 90, 0.32);
+    dayanStroke(t, 294, 0.32, v * 0.82, 'na');
+  } else if (lane === 'clap') {
+    // Sharp Dayan Ta / Na rim stroke (signature bright harmonic ring)
+    dayanStroke(t, 312, 0.3, v * 0.8, 'na');
+  } else if (lane === 'hat') {
+    // Crisp dry left-hand Ka / muted fingertip Te
+    bayanKa(t, v * 0.62);
+  } else if (lane === 'ohat') {
+    // Singing open Dayan Tin / Tun
+    dayanStroke(t, 294, 0.4, v * 0.72, 'tin');
+  } else {
+    // Classic Ti-Re-Ki-Ta / Na-Ka rapid bol ornament
+    dayanStroke(t, 330, 0.088, v * 0.58, 'te');
+    bayanKa(t + 0.042, v * 0.56);
   }
 }
 
@@ -377,6 +530,10 @@ function indianStroke(
 ) {
   if (kitName === 'damru') {
     damruStroke(ctx, dst, t, v, lane);
+    return;
+  }
+  if (kitName === 'tabla') {
+    tablaStroke(ctx, dst, t, v, lane);
     return;
   }
 
@@ -518,96 +675,107 @@ function indianStroke(
     return;
   }
 
-  // Authentic Punjabi & Folk Dhol: deep wooden-barrel buffalo-skin Dagga (left) + razor-crisp bamboo-cane Tilli (right)
+  // Authentic Punjabi & Folk Dhol: deep mango-wood barrel Dagga + modal goatskin bamboo-cane Tilli
   if (kitName === 'dhol') {
-    const barrelHit = (f1: number, f0: number, dec: number, gain: number, punchHz: number, slapHz: number) => {
-      // Deep skin boom (dagga membrane)
+    const barrelHit = (f1: number, f0: number, dec: number, gain: number, chestHz: number, slapHz: number) => {
+      // Heavy buffalo-skin Dagga pitch-drop boom + 2nd skin mode
       const o = ctx.createOscillator();
       o.type = 'sine';
       o.frequency.setValueAtTime(f1, t);
-      o.frequency.exponentialRampToValueAtTime(f0, t + 0.055);
+      o.frequency.exponentialRampToValueAtTime(f0, t + 0.058);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(gain, t + 0.004);
+      g.gain.linearRampToValueAtTime(gain, t + 0.005);
       g.gain.exponentialRampToValueAtTime(0.00015, t + dec);
       g.gain.linearRampToValueAtTime(0, t + dec + 0.02);
       o.connect(g).connect(dst);
       o.start(t);
       o.stop(t + dec + 0.035);
 
-      // Mango-wood barrel chest resonance
-      const shell = ctx.createOscillator();
-      shell.type = 'triangle';
-      shell.frequency.setValueAtTime(punchHz * 1.35, t);
-      shell.frequency.exponentialRampToValueAtTime(punchHz, t + 0.045);
-      const sLp = biq(ctx, 'lowpass', punchHz * 2.4, 0.85);
-      const sg = ctx.createGain();
-      sg.gain.setValueAtTime(0.0001, t);
-      sg.gain.linearRampToValueAtTime(gain * 0.38, t + 0.003);
-      sg.gain.exponentialRampToValueAtTime(0.0001, t + Math.min(0.18, dec * 0.55));
-      shell.connect(sLp).connect(sg).connect(dst);
-      shell.start(t);
-      shell.stop(t + Math.min(0.2, dec * 0.6));
+      // Mango-wood barrel cavity resonance (curved membrane partial instead of synthetic triangle)
+      const chest = ctx.createOscillator();
+      chest.type = 'sine';
+      chest.frequency.setValueAtTime(chestHz * 1.28, t);
+      chest.frequency.exponentialRampToValueAtTime(chestHz, t + 0.048);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, t);
+      cg.gain.linearRampToValueAtTime(gain * 0.34, t + 0.004);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + Math.min(0.18, dec * 0.52));
+      chest.connect(cg).connect(dst);
+      chest.start(t);
+      chest.stop(t + Math.min(0.2, dec * 0.58));
 
-      // Khundi wooden stick knock transient
+      // Khundi curved wooden mallet thwack
       const n = noiseSrc(ctx, t, 0.028, true);
-      const bp = biq(ctx, 'bandpass', slapHz, 1.4);
+      const bp = biq(ctx, 'bandpass', slapHz, 1.5);
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.0001, t);
-      ng.gain.linearRampToValueAtTime(gain * 0.34, t + 0.002);
-      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.02);
+      ng.gain.linearRampToValueAtTime(gain * 0.36, t + 0.002);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.021);
       n.connect(bp).connect(ng).connect(dst);
     };
 
     const tilliWhip = (when: number, pitch: number, dec: number, gain: number) => {
-      const o = ctx.createOscillator();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(pitch * 1.45, when);
-      o.frequency.exponentialRampToValueAtTime(pitch, when + 0.024);
-      const bpBody = biq(ctx, 'peaking', pitch * 1.6, 1.3);
-      bpBody.gain.value = 3.5;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, when);
-      g.gain.linearRampToValueAtTime(gain * 0.72, when + 0.002);
-      g.gain.exponentialRampToValueAtTime(0.00015, when + dec);
-      o.connect(bpBody).connect(g).connect(dst);
-      o.start(when);
-      o.stop(when + dec + 0.025);
+      // Circular stretched goatskin partials (1.0, 1.58, 2.13) + snappy pitch tension release
+      const skinRes = biq(ctx, 'peaking', pitch * 1.45, 1.4);
+      skinRes.gain.value = 3.2;
 
-      // Sharp flexible bamboo cane slap on goatskin
-      const n = noiseSrc(ctx, when, 0.038, true);
-      const hp = biq(ctx, 'highpass', 950, 0.7);
-      const bp = biq(ctx, 'bandpass', 2250, 1.6);
+      const modes: [number, number, number][] = [
+        [1.0, 0.64, 1.0],
+        [1.58, 0.32, 0.65],
+        [2.13, 0.16, 0.42],
+      ];
+      modes.forEach(([ratio, amp, dScale]) => {
+        const mDec = dec * dScale;
+        const o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(pitch * ratio * 1.38, when);
+        o.frequency.exponentialRampToValueAtTime(pitch * ratio, when + 0.022);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, when);
+        g.gain.linearRampToValueAtTime(gain * amp, when + 0.0018);
+        g.gain.exponentialRampToValueAtTime(0.00015, when + mDec);
+        g.gain.linearRampToValueAtTime(0, when + mDec + 0.015);
+        o.connect(g).connect(skinRes);
+        o.start(when);
+        o.stop(when + mDec + 0.025);
+      });
+      skinRes.connect(dst);
+
+      // Sharp split-bamboo cane snap on crisp treble goatskin
+      const n = noiseSrc(ctx, when, 0.036, true);
+      const hp = biq(ctx, 'highpass', 1050, 0.7);
+      const bp = biq(ctx, 'bandpass', 2550, 1.65);
       const ng = ctx.createGain();
       ng.gain.setValueAtTime(0.0001, when);
-      ng.gain.linearRampToValueAtTime(gain * 0.62, when + 0.0018);
-      ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.032);
+      ng.gain.linearRampToValueAtTime(gain * 0.66, when + 0.0016);
+      ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.03);
       n.connect(hp).connect(bp).connect(ng).connect(dst);
     };
 
     if (lane === 'kick') {
-      // Heavy Dagga bass thump (khundi mallet stroke)
-      barrelHit(154, 58, 0.42, v * 0.78, 128, 720);
+      // Heavy Dagga bass thump (khundi mallet stroke + 168Hz barrel bloom)
+      barrelHit(150, 56, 0.46, v * 0.94, 162, 680);
     } else if (lane === 'snare') {
       // Resonant Dagga + whip Tilli unison accent (Dha!)
-      barrelHit(142, 62, 0.3, v * 0.46, 124, 780);
-      tilliWhip(t, 365, 0.14, v * 0.68);
+      barrelHit(142, 62, 0.32, v * 0.64, 154, 760);
+      tilliWhip(t, 360, 0.145, v * 0.84);
     } else if (lane === 'clap') {
       // Signature Bhangra double tilli snap (Ta-Ka)
-      tilliWhip(t, 440, 0.095, v * 0.62);
-      tilliWhip(t + 0.028, 490, 0.085, v * 0.48);
+      tilliWhip(t, 435, 0.105, v * 0.78);
+      tilliWhip(t + 0.029, 488, 0.095, v * 0.64);
     } else if (lane === 'hat') {
       // Steady tilli rim / bamboo stick click
-      tilliWhip(t, 640, 0.055, v * 0.42);
+      tilliWhip(t, 635, 0.056, v * 0.58);
     } else if (lane === 'ohat') {
       // Open barrel overtone + bright tilli ring
-      barrelHit(168, 74, 0.28, v * 0.48, 150, 1100);
-      tilliWhip(t, 415, 0.16, v * 0.44);
+      barrelHit(168, 74, 0.3, v * 0.64, 174, 1080);
+      tilliWhip(t, 412, 0.17, v * 0.62);
     } else {
       // Festive Punjabi dhol triplet chhaal stick roll
-      tilliWhip(t, 430, 0.075, v * 0.42);
-      tilliWhip(t + 0.036, 480, 0.075, v * 0.52);
-      tilliWhip(t + 0.072, 540, 0.095, v * 0.64);
+      tilliWhip(t, 425, 0.082, v * 0.58);
+      tilliWhip(t + 0.036, 478, 0.082, v * 0.68);
+      tilliWhip(t + 0.072, 538, 0.105, v * 0.8);
     }
     return;
   }

@@ -123,6 +123,7 @@ export interface CompositionSpec {
   customSections?: SectionBlockSpec[];
   patches: Partial<TrackPatches>;
   kit: string;
+  secondaryKits?: string[];
   mixModern?: boolean;
   moods?: string[];
   explicitLayers?: Partial<Record<InstrumentLayerId, boolean>>;
@@ -140,10 +141,12 @@ export interface CompositionSpec {
   arpPattern16?: string;
   customDrumPattern?: CustomDrumPattern;
   arrangementStyle?: 'modern_song' | 'traditional_folk' | 'classical' | 'studio';
+  tuningCents?: number; // -100..+100 cents relative to A4=440 Hz (-32 ≈ 432 Hz)
   matchedSong?: {
     title: string;
     artist: string;
     language?: string;
+    sourceUrl?: string;
     sources?: { title: string; url: string }[];
   };
 }
@@ -184,6 +187,7 @@ export interface SongEvent {
   v: number; // velocity 0..1
   track: TrackId;
   lane?: DrumLaneId;
+  kit?: string;
   p?: number;
   from?: number; // glide from MIDI note
   kind?: 'riser' | 'impact' | 'down' | 'crash' | 'swell';

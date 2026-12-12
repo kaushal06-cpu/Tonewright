@@ -115,6 +115,8 @@ export interface PreparedMediaPayload {
   mimeType: string;
   sizeBytes: number;
   previewUrl: string;
+  youtubeUrl?: string;
+  thumbnailUrl?: string;
   decodedAudio?: DecodedAudioNotesResult;
   wavBase64?: string;
   imageBase64?: string;

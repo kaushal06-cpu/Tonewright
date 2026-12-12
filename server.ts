@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
-import { generateUnlimitedPrompt } from './src/music/promptParser';
+import { generateUnlimitedPrompt } from './src/music/promptParser.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +28,12 @@ function getAiClient(): GoogleGenAI {
 
 function isTransientAiError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|timeout/i.test(msg);
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|timeout|quota/i.test(msg);
+}
+
+function isQuotaOrOverloadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /429|RESOURCE_EXHAUSTED|quota|503|UNAVAILABLE|high demand|overloaded/i.test(msg);
 }
 
 async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetries = 1, timeoutMs = 30000): Promise<T> {
@@ -41,7 +46,7 @@ async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetr
       return await Promise.race([task(attempt), timeoutPromise]);
     } catch (err) {
       lastErr = err;
-      if (attempt < maxRetries && isTransientAiError(err)) {
+      if (attempt < maxRetries && isTransientAiError(err) && !/429|RESOURCE_EXHAUSTED|quota/i.test(String(err))) {
         const delayMs = 350 + Math.floor(Math.random() * 200);
         await new Promise((r) => setTimeout(r, delayMs));
         continue;
@@ -50,6 +55,33 @@ async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetr
     }
   }
   throw lastErr;
+}
+
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const LITE_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  buildRequest: (model: string, attempt: number, isLiteFallback: boolean) => Parameters<GoogleGenAI['models']['generateContent']>[0],
+  maxRetries = 1,
+  timeoutMs = 28000
+): Promise<{ response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>; modelUsed: string }> {
+  try {
+    const response = await withGeminiRetry(
+      (attempt) => ai.models.generateContent(buildRequest(PRIMARY_MODEL, attempt, false)),
+      maxRetries,
+      timeoutMs
+    );
+    return { response, modelUsed: PRIMARY_MODEL };
+  } catch (primaryErr) {
+    if (!isQuotaOrOverloadError(primaryErr)) throw primaryErr;
+    const response = await withGeminiRetry(
+      (attempt) => ai.models.generateContent(buildRequest(LITE_FALLBACK_MODEL, attempt, true)),
+      0,
+      timeoutMs
+    );
+    return { response, modelUsed: LITE_FALLBACK_MODEL };
+  }
 }
 
 const VALID_GENRES = [
@@ -74,44 +106,48 @@ const VALID_KITS = [
 
 const BASS_PATCHES = [
   'sub808', 'pluckbass', 'reese', 'upright', 'fretless', 'chipbass', 'acid',
-  'sinebass', 'piano', 'rudraveena', 'surbahar', 'cello', 'didgeridoo', 'tuba',
-  'bassguitar', 'pakhawaj', 'tabla',
+  'sinebass', 'fmbass', 'slapbass', 'moogbass', 'logdrum', 'piano', 'rudraveena',
+  'surbahar', 'cello', 'didgeridoo', 'tuba', 'bassguitar', 'pakhawaj', 'tabla',
 ];
 const CHORDS_PATCHES = [
-  'epiano', 'piano', 'nylon', 'acousticguitar', 'electricguitar', 'ukulele', 'banjo',
-  'harpsichord', 'organ', 'pipeorgan', 'accordion', 'strings', 'brass', 'frenchhorn', 'pluck',
-  'supersaw', 'chip', 'harmonium', 'swarmandal', 'santoor', 'sitar', 'veena', 'sarod',
-  'mandolin', 'oud', 'kora', 'guzheng', 'folkpluck', 'marimba', 'vibraphone', 'handpan',
-  'clarinet', 'pungi', 'clavinet', 'celesta', 'melodica', 'mellotron', 'charango', 'saz',
-  'cimbalom', 'qanun',
+  'epiano', 'fmkeys', 'piano', 'feltpiano', 'nylon', 'acousticguitar', 'electricguitar',
+  'distguitar', 'mutedguitar', 'jazzguitar', 'ukulele', 'banjo', 'harpsichord', 'organ',
+  'pipeorgan', 'accordion', 'bandoneon', 'strings', 'brass', 'brasshit', 'frenchhorn',
+  'pluck', 'plucksaw', 'supersaw', 'chip', 'harmonium', 'swarmandal', 'santoor', 'sitar',
+  'veena', 'sarod', 'mandolin', 'bouzouki', 'oud', 'kora', 'guzheng', 'koto', 'folkpluck',
+  'marimba', 'vibraphone', 'steelpan', 'handpan', 'clarinet', 'pungi', 'clavinet',
+  'celesta', 'melodica', 'mellotron', 'charango', 'saz', 'cimbalom', 'qanun',
 ];
 const PAD_PATCHES = [
-  'warmpad', 'choir', 'glasspad', 'strings', 'cello', 'frenchhorn', 'pipeorgan', 'accordion',
-  'harmonium', 'shrutibox', 'sarangi', 'dilruba', 'ravanahatha', 'violin', 'erhu',
-  'singingbowl', 'bagpipes', 'mellotron', 'glassharmonica',
+  'warmpad', 'choir', 'glasspad', 'celestapad', 'strings', 'cello', 'frenchhorn',
+  'pipeorgan', 'accordion', 'bandoneon', 'harmonium', 'shrutibox', 'sarangi', 'dilruba',
+  'ravanahatha', 'violin', 'erhu', 'singingbowl', 'bagpipes', 'mellotron', 'glassharmonica',
 ];
 const ARP_PATCHES = [
-  'kalimba', 'harp', 'bell', 'pluck', 'nylon', 'acousticguitar', 'electricguitar', 'ukulele',
-  'banjo', 'harpsichord', 'saw', 'chip', 'tanpura', 'jaltarang', 'morsing', 'ghanta', 'santoor',
-  'sitar', 'surbahar', 'swarmandal', 'mandolin', 'veena', 'kora', 'guzheng', 'pipa', 'oud',
-  'folkpluck', 'bulbul', 'marimba', 'vibraphone', 'xylophone', 'glockenspiel', 'celesta',
+  'kalimba', 'harp', 'bell', 'pluck', 'plucksaw', 'nylon', 'acousticguitar', 'electricguitar',
+  'mutedguitar', 'ukulele', 'banjo', 'harpsichord', 'saw', 'chip', 'tanpura', 'jaltarang',
+  'morsing', 'ghanta', 'santoor', 'sitar', 'surbahar', 'swarmandal', 'tumbi', 'rabab',
+  'mandolin', 'bouzouki', 'veena', 'kora', 'guzheng', 'koto', 'pipa', 'oud', 'folkpluck',
+  'bulbul', 'marimba', 'vibraphone', 'steelpan', 'xylophone', 'glockenspiel', 'celesta',
   'toypiano', 'tubularbells', 'handpan', 'singingbowl', 'clavinet', 'charango', 'balalaika',
   'saz', 'cimbalom', 'qanun', 'tabla', 'mridangam', 'dholak', 'dhol', 'damru', 'nagara',
   'duff', 'ghatam', 'kanjira', 'manjira', 'khartal', 'djembe', 'darbuka', 'conga', 'gamelan',
   'timpani', 'taiko', 'berimbau',
 ];
 const LEAD_PATCHES = [
-  'vocalhum', 'epiano', 'sax', 'brass', 'trumpet', 'trombone', 'tuba', 'frenchhorn', 'flute',
-  'piccolo', 'panflute', 'recorder', 'ocarina', 'clarinet', 'oboe', 'bassoon', 'duduk',
-  'sheng', 'harmonica', 'melodica', 'bell', 'piano', 'harpsichord', 'pipeorgan', 'accordion',
-  'bagpipes', 'didgeridoo', 'pluck', 'sawlead', 'squarelead', 'theremin', 'keytar', 'clavinet',
-  'mellotron', 'strings', 'violin', 'cello', 'erhu', 'supersaw', 'acid', 'chip', 'nylon',
-  'acousticguitar', 'electricguitar', 'pedalsteel', 'banjo', 'ukulele', 'oud', 'kora', 'guzheng',
-  'pipa', 'folkpluck', 'bulbul', 'marimba', 'vibraphone', 'xylophone', 'glockenspiel', 'celesta',
+  'vocalhum', 'voxchop', 'epiano', 'fmkeys', 'sax', 'brass', 'brasshit', 'trumpet',
+  'trombone', 'tuba', 'frenchhorn', 'flute', 'piccolo', 'panflute', 'shakuhachi', 'recorder',
+  'ocarina', 'clarinet', 'oboe', 'bassoon', 'duduk', 'sheng', 'harmonica', 'melodica', 'bell',
+  'piano', 'feltpiano', 'harpsichord', 'pipeorgan', 'accordion', 'bandoneon', 'bagpipes',
+  'didgeridoo', 'pluck', 'plucksaw', 'sawlead', 'squarelead', 'whistlelead', 'theremin',
+  'keytar', 'clavinet', 'mellotron', 'strings', 'violin', 'cello', 'erhu', 'supersaw', 'acid',
+  'chip', 'nylon', 'acousticguitar', 'electricguitar', 'distguitar', 'jazzguitar', 'pedalsteel',
+  'banjo', 'ukulele', 'oud', 'kora', 'guzheng', 'koto', 'pipa', 'folkpluck', 'bulbul',
+  'tumbi', 'rabab', 'marimba', 'vibraphone', 'steelpan', 'xylophone', 'glockenspiel', 'celesta',
   'glassharmonica', 'tubularbells', 'handpan', 'singingbowl', 'sitar', 'surbahar', 'sarod',
-  'veena', 'santoor', 'bansuri', 'shehnai', 'nadaswaram', 'pungi', 'shankh', 'sarangi',
-  'dilruba', 'ravanahatha', 'harmonium', 'mandolin', 'jaltarang', 'swarmandal', 'ghanta',
-  'tabla', 'mridangam', 'dholak', 'damru', 'gamelan', 'kazoo',
+  'veena', 'santoor', 'bansuri', 'algoza', 'shehnai', 'nadaswaram', 'pungi', 'shankh', 'sarangi',
+  'dilruba', 'ravanahatha', 'harmonium', 'mandolin', 'bouzouki', 'jaltarang', 'swarmandal',
+  'ghanta', 'tabla', 'mridangam', 'dholak', 'damru', 'gamelan', 'kazoo',
 ];
 
 const PHRASE_ITEM_SCHEMA = {
@@ -152,6 +188,7 @@ const COMPOSE_SCHEMA = {
     notes: { type: Type.STRING, description: '1-2 sentences of studio liner notes describing exact requested instruments, groove, harmony, and atmosphere.' },
     genre: { type: Type.STRING, description: `Exact genre ID from: ${VALID_GENRES.join(', ')}` },
     bpm: { type: Type.INTEGER, description: 'Tempo in beats per minute (48-195).' },
+    tuningCents: { type: Type.INTEGER, description: 'Concert pitch detune offset in cents relative to A4=440 Hz (-50 to +50; 0 for standard 440 Hz, -32 for 432 Hz, or detected tuning offset).' },
     timeSignature: { type: Type.STRING, description: 'Meter feel: 4/4, 3/4, or 6/8.' },
     key: { type: Type.STRING, description: 'Root key name: C, C#, D, D#, E, F, F#, G, G#, A, A#, or B.' },
     scale: { type: Type.STRING, description: `Scale ID from: ${VALID_SCALES.join(', ')}` },
@@ -198,6 +235,11 @@ const COMPOSE_SCHEMA = {
     exactMelody: {
       type: Type.ARRAY,
       description: 'REQUIRED when user names a specific real song, national anthem, classical theme, film theme, folk tune, or specific notes. Provide accurate pitch-by-pitch notes across 4-16 bars (16 steps per bar). Empty array [] for freeform original style prompts.',
+      items: EXACT_NOTE_SCHEMA,
+    },
+    exactBass: {
+      type: Type.ARRAY,
+      description: 'Transcribed bassline notes pitch-by-pitch across 4-16 bars (16 steps/bar, e.g., E2, G2, B2) when a real song or audio/video has a signature bassline or log-drum groove; empty array [] otherwise.',
       items: EXACT_NOTE_SCHEMA,
     },
     exactChords: {
@@ -308,6 +350,51 @@ const ANALYZE_MEDIA_SCHEMA = {
   ],
 };
 
+const YOUTUBE_DECODE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ...ANALYZE_MEDIA_SCHEMA.properties,
+    exactMelody: {
+      type: Type.ARRAY,
+      description: 'MANDATORY NON-EMPTY array of 16 to 96 lead/vocal melody notes (never empty []) spanning 4-16 bars at 16 steps/bar, exact scientific pitch (e.g. D4, F#4, Bb4, Eb5), step, durSteps, vel.',
+      items: EXACT_NOTE_SCHEMA,
+    },
+    exactBass: {
+      type: Type.ARRAY,
+      description: 'MANDATORY NON-EMPTY array of 8 to 48 bassline notes (never empty []) matching the song bass/808 groove across 4-8 bars (e.g. F#2, D2, B1, C#2), step, durSteps, vel.',
+      items: EXACT_NOTE_SCHEMA,
+    },
+    exactChords: {
+      type: Type.ARRAY,
+      description: 'MANDATORY NON-EMPTY array of 4 to 8 bar-by-bar chord symbols matching the real song progression (never empty []).',
+      items: EXACT_CHORD_SCHEMA,
+    },
+    customDrumPattern: {
+      type: Type.OBJECT,
+      description: 'MANDATORY 16-char 16th-note drum pattern strings matching the real track beat pocket.',
+      properties: {
+        kick: { type: Type.STRING },
+        snare: { type: Type.STRING },
+        clap: { type: Type.STRING },
+        hat: { type: Type.STRING },
+        ohat: { type: Type.STRING },
+        perc: { type: Type.STRING },
+      },
+      required: ['kick', 'snare', 'clap', 'hat', 'ohat', 'perc'],
+    },
+  },
+  required: [
+    ...ANALYZE_MEDIA_SCHEMA.required,
+    'exactMelody',
+    'exactBass',
+    'exactChords',
+    'customDrumPattern',
+    'isRealWorldSong',
+    'matchedSongTitle',
+    'matchedArtist',
+  ],
+};
+
 const ALLOWED_AUDIO_MIMES = new Set([
   'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/webm', 'audio/mp4',
 ]);
@@ -347,55 +434,246 @@ async function startServer() {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  function safeParseAiJson(rawText: string): Record<string, unknown> | null {
+    const cleaned = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    if (!cleaned) return null;
+    try {
+      const parsed = JSON.parse(cleaned);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+
   function isSongSearchCandidate(rawPrompt: string): boolean {
     const t = rawPrompt.trim().toLowerCase();
     if (!t) return false;
-    // Pure standalone solo studio drum/instrument keywords stay instant
+    // Pure standalone instrument/kit keywords or comma-separated instrument ensemble lists skip real-song search
     const pureStandaloneInstr =
-      /^(?:solo\s+)?(?:dhol|damru|damaru|tabla|dholak|mridangam|pakhawaj|nagara|duff|ghatam|kanjira|manjira|khartal|djembe|darbuka|taiko|sitar|bansuri|veena|sarod|santoor|tanpura|shehnai|harmonium|piano|guitar|violin|cello|flute)(?:\s+(?:solo|only|drum|beat|rhythm|for\s+(?:deep\s+)?(?:and\s+)?mental\s+relaxation|meditation))?$/.test(
+      /^(?:solo\s+)?(?:dhol|damru|damaru|tabla|dholak|mridangam|pakhawaj|nagara|duff|ghatam|kanjira|manjira|khartal|djembe|darbuka|taiko|sitar|bansuri|veena|sarod|santoor|tanpura|shehnai|shenai|harmonium|piano|guitar|violin|cello|flute)(?:\s+(?:solo|only|drum|beat|rhythm|for\s+(?:deep\s+)?(?:and\s+)?mental\s+relaxation|meditation))?$/.test(
         t
       );
     if (pureStandaloneInstr) return false;
 
+    const instrTokens = t
+      .replace(/[,;|+/&]+/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    const instrVocabRe =
+      /^(?:dhol|damru|damaru|damroo|tabla|tabala|dholak|dholaka|mridangam|pakhawaj|nagara|duff|dafli|ghatam|kanjira|manjira|khartal|chimta|djembe|darbuka|taiko|sitar|sitaar|bansuri|veena|sarod|santoor|tanpura|tampura|shehnai|shenai|shehanai|nadaswaram|pungi|shankh|harmonium|harmonioum|shrutibox|sarangi|dilruba|piano|guitar|violin|cello|flute|bass|drums|solo|only|acoustic|traditional|classical|folk|indian|hindustani|carnatic|rhythm|beat|ensemble|with|and|in|the)$/;
+    if (instrTokens.length >= 2 && instrTokens.every((tok) => instrVocabRe.test(tok))) {
+      return false;
+    }
+
+    const hasRealSongCue =
+      /\b(song|songs|track|by|of|singer|artist|movie|film|anthem|dakla|lyrics?|cover|theme|soundtrack|ost|bhajan|aarti|kirtan|qawwali|punjabi|hindi|gujarati|bihari|bhojpuri|telugu|malayalam|tamil|marathi|bengali)\b/.test(
+        t
+      );
     const hasExplicitStudioSpec =
-      /\b\d{2,3}\s*bpm\b/.test(t) &&
-      /\b(dorian|lydian|phrygian|mixolydian|rhodes|sub808|reese|arpeggi|chord progression|synthwave|boom-?bap|lo-?fi|ambient)\b/.test(t) &&
-      !/\b(song|songs|track|by|of|singer|artist|movie|film|anthem|dakla|lyrics?)\b/.test(t);
+      (/\b\d{2,3}\s*bpm\b/.test(t) ||
+        /\b(dorian|lydian|phrygian|mixolydian|rhodes|sub808|reese|arpeggi|chord progression|synthwave|boom-?bap|lo-?fi|ambient|chillhop|neo-?soul|bossa nova|afrobeats|cinematic|raga\s+\w+)\b/.test(
+          t
+        )) &&
+      !hasRealSongCue;
     if (hasExplicitStudioSpec) return false;
+
+    const words = t.split(/\s+/).filter(Boolean);
+    if (words.length >= 14 && !hasRealSongCue) return false;
 
     return true;
   }
 
-  async function fetchPublicTrackHints(query: string): Promise<string> {
+  function normalizeSongSearchQuery(rawPrompt: string): string {
+    return rawPrompt
+      .toLowerCase()
+      .replace(/\([^)]*(?:official|video|audio|lyric|lyrical|full|hd|4k|remix|prod|feat|ft\.?)[^)]*\)/gi, ' ')
+      .replace(/\[[^\]]*(?:official|video|audio|lyric|lyrical|full|hd|4k)[^\]]*\]/gi, ' ')
+      .replace(/\|\s*(?:t-?series|zee music|speed records|sony music|yrf|tips|saregama|desimusicfactory).*$/gi, ' ')
+      .replace(/['"`|[\]()]+/g, ' ')
+      .replace(/\b(?:sighn|sing|sinh)\b/g, 'singh')
+      .replace(/\brandhava\b|\brandawa\b/g, 'randhawa')
+      .replace(/\bsiarra\b|\bsyara\b/g, 'sirra')
+      .replace(/\bpasionfruit\b/g, 'passionfruit')
+      .replace(/\bbeiber\b/g, 'bieber')
+      .replace(/\bgujrati\b/g, 'gujarati')
+      .replace(/\bpanjabi\b/g, 'punjabi')
+      .replace(
+        /\b(?:song|songs|music|track|audio|video|videos|lyrical|lyrics?|official|full|mp3|hd|4k|feat|ft|latest|new|by|of|the|t-series|topic)\b/g,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  interface CatalogTrackMatch {
+    title: string;
+    artist: string;
+    genre?: string;
+    bpm?: number;
+    album?: string;
+  }
+
+  async function fetchPublicTrackHints(rawQuery: string): Promise<{
+    hintsText: string;
+    bestMatch: CatalogTrackMatch | null;
+  }> {
+    const cleanedQuery = normalizeSongSearchQuery(rawQuery) || rawQuery.trim();
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1800);
+    const timer = setTimeout(() => ctrl.abort(), 2600);
+    const candidates: (CatalogTrackMatch & { year?: string; deezerId?: number })[] = [];
+
     try {
-      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=5`;
-      const resp = await fetch(url, {
-        signal: ctrl.signal,
-        headers: { 'User-Agent': 'TonewrightStudio/1.0' },
-      });
-      if (!resp.ok) return '';
-      const data = (await resp.json()) as {
-        results?: Array<{
-          trackName?: string;
-          artistName?: string;
-          collectionName?: string;
-          primaryGenreName?: string;
-          releaseDate?: string;
-          country?: string;
-        }>;
+      const queriesToTry = cleanedQuery && cleanedQuery !== rawQuery.trim().toLowerCase()
+        ? [cleanedQuery, rawQuery.trim()]
+        : [cleanedQuery];
+
+      const fetchItunes = async (q: string) => {
+        try {
+          const url = `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=5`;
+          const resp = await fetch(url, {
+            signal: ctrl.signal,
+            headers: { 'User-Agent': 'TonewrightStudio/1.0' },
+          });
+          if (!resp.ok) return;
+          const data = (await resp.json()) as {
+            results?: Array<{
+              trackName?: string;
+              artistName?: string;
+              collectionName?: string;
+              primaryGenreName?: string;
+              releaseDate?: string;
+            }>;
+          };
+          for (const r of (data.results || []).slice(0, 4)) {
+            if (!r.trackName) continue;
+            candidates.push({
+              title: r.trackName,
+              artist: r.artistName || 'Unknown',
+              album: r.collectionName || undefined,
+              genre: r.primaryGenreName || undefined,
+              year: (r.releaseDate || '').slice(0, 4) || undefined,
+            });
+          }
+        } catch {
+          // ignore network timeout
+        }
       };
-      const rows = (data.results || []).slice(0, 4);
-      if (!rows.length) return '';
-      return rows
+
+      const fetchDeezer = async (q: string) => {
+        try {
+          const url = `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=4`;
+          const resp = await fetch(url, {
+            signal: ctrl.signal,
+            headers: { 'User-Agent': 'TonewrightStudio/1.0' },
+          });
+          if (!resp.ok) return;
+          const data = (await resp.json()) as {
+            data?: Array<{
+              id?: number;
+              title?: string;
+              artist?: { name?: string };
+              album?: { title?: string };
+            }>;
+          };
+          for (const r of (data.data || []).slice(0, 3)) {
+            if (!r.title) continue;
+            candidates.push({
+              deezerId: r.id,
+              title: r.title,
+              artist: r.artist?.name || 'Unknown',
+              album: r.album?.title || undefined,
+            });
+          }
+        } catch {
+          // ignore network timeout
+        }
+      };
+
+      await Promise.all([
+        ...queriesToTry.map((q) => fetchItunes(q)),
+        fetchDeezer(cleanedQuery),
+      ]);
+
+      // Fetch BPM from top Deezer hit if available
+      const topDeezer = candidates.find((c) => typeof c.deezerId === 'number');
+      if (topDeezer?.deezerId) {
+        try {
+          const trCtrl = new AbortController();
+          const trTimer = setTimeout(() => trCtrl.abort(), 1100);
+          try {
+            const trResp = await fetch(`https://api.deezer.com/track/${topDeezer.deezerId}`, {
+              signal: trCtrl.signal,
+              headers: { 'User-Agent': 'TonewrightStudio/1.0' },
+            });
+            if (trResp.ok) {
+              const tr = (await trResp.json()) as { bpm?: number };
+              if (typeof tr.bpm === 'number' && tr.bpm >= 45 && tr.bpm <= 205) {
+                topDeezer.bpm = Math.round(tr.bpm);
+              }
+            }
+          } finally {
+            clearTimeout(trTimer);
+          }
+        } catch {
+          // ignore optional BPM lookup error
+        }
+      }
+
+      if (!candidates.length) return { hintsText: '', bestMatch: null };
+
+      // Deduplicate and score matches against query tokens
+      const tokens = cleanedQuery.split(/\s+/).filter((w) => w.length >= 2);
+      const deduped = new Map<string, CatalogTrackMatch & { year?: string; score: number }>();
+      for (const c of candidates) {
+        const key = `${c.title.toLowerCase().trim()}|${c.artist.toLowerCase().trim()}`;
+        const hay = `${c.title} ${c.artist} ${c.album || ''}`.toLowerCase();
+        let score = 0;
+        for (const tok of tokens) {
+          if (hay.includes(tok)) score += 2;
+        }
+        if (c.bpm) score += 0.5;
+        if (c.genre) score += 0.5;
+        const prev = deduped.get(key);
+        if (!prev || score > prev.score) {
+          deduped.set(key, {
+            title: c.title,
+            artist: c.artist,
+            album: c.album || prev?.album,
+            genre: c.genre || prev?.genre,
+            bpm: c.bpm || prev?.bpm,
+            year: c.year || prev?.year,
+            score,
+          });
+        }
+      }
+
+      const ranked = Array.from(deduped.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5);
+
+      const hintsText = ranked
         .map(
           (r, i) =>
-            `${i + 1}. "${r.trackName || ''}" by ${r.artistName || 'Unknown'} | Album: ${r.collectionName || ''} | Genre: ${r.primaryGenreName || ''} | Year: ${(r.releaseDate || '').slice(0, 4)}`
+            `${i + 1}. "${r.title}" by ${r.artist}${r.album ? ` | Album: ${r.album}` : ''}${r.genre ? ` | Genre: ${r.genre}` : ''}${r.bpm ? ` | BPM: ${r.bpm}` : ''}${r.year ? ` | Year: ${r.year}` : ''}`
         )
         .join('\n');
-    } catch {
-      return '';
+
+      const top = ranked[0];
+      const bestMatch: CatalogTrackMatch | null =
+        top && (top.score >= 2 || tokens.length === 1)
+          ? {
+              title: top.title,
+              artist: top.artist,
+              genre: top.genre,
+              bpm: top.bpm,
+              album: top.album,
+            }
+          : null;
+
+      return { hintsText, bestMatch };
     } finally {
       clearTimeout(timer);
     }
@@ -410,31 +688,31 @@ async function startServer() {
     sources: { title: string; url: string }[];
   }> {
     try {
-      const researchPrompt = `The user entered this music/song request (note: the user may have spelled artist or song names phonetically or with typos—for example "honey sighn" = Yo Yo Honey Singh, "randhava" = Guru Randhawa, "siarra" = Sirra / Siarra, "dakla" = Gujarati Navratri Dakla chant/rhythm):
+      const researchPrompt = `The user entered this music/song request (note: the user may spell artist or song titles phonetically, omit words, or mix languages—e.g., "honey sighn blue eyes" = Yo Yo Honey Singh "Blue Eyes", "fine shyt of guru randhava" = Guru Randhawa "Fine Shyt" / "Sirra" / "Siarra", "brown rang" = Yo Yo Honey Singh, "dakla" = Gujarati Navratri Dakla chant/rhythm, "baby" = Justin Bieber, "passionfruit" = Drake):
 Query: """${prompt.slice(0, 500)}"""
 ${catalogHints ? `\nMusic catalog candidates found:\n${catalogHints}\n` : ''}
-Use Google Search to verify whether this refers to a real-world song, singer, film track, or regional traditional/folk piece (in ANY language: Punjabi, Hindi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, Bengali, English, Spanish, Korean, etc.).
+Use Google Search to identify the exact real-world song, singer, language, lyrics meaning/hook cadence, and musical sheet/chords/notes (in ANY language: Hindi, Punjabi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, Bengali, English, Spanish, Korean, etc.).
 
 Provide a concise, deeply accurate musical breakdown covering:
 1. IDENTIFY SONG: Exact official Title, Artist/Singer, Language, and whether it is a "modern_song", "traditional_folk", or "classical" work. (If it is purely an original style description with no real song, state "ORIGINAL_STYLE_PROMPT".)
-2. TEMPO & KEY: Verified real-world BPM, Time Signature (4/4, 3/4, or 6/8), Musical Key & Scale/Raga (e.g., D minor, Eb major, G# minor, Raga Bhairav).
-3. LYRICS & EMOTION: Summarize the iconic hook theme/lyrics mood and vocal rhythm/cadence (do NOT paste full copyrighted lyric sheets—just the hook theme, phrasing feel, and rhythmic syllable timing).
-4. SOUND & GROOVE: Describe the exact signature instruments, bassline style, chord texture, and drum groove of the original recording (e.g., 808 urban Punjabi pop groove vs tropical dancehall house pluck+Rhodes vs 60s doo-wop piano vs Gujarati Navratri dakla hourglass drum + manjira + shehnai).
-5. EXACT CHORDS (per bar): Write 4 to 8 bar-by-bar chord symbols matching the actual song (e.g. Bar 0: Dm, Bar 1: Bb, Bar 2: C, Bar 3: Am).
-6. EXACT MELODY NOTES (pitch-by-pitch): Transcribe the actual recognizable vocal/hook melody across 8 to 16 bars at 16 steps/bar using scientific pitch notation (e.g., step 0: D4 (4 steps), step 4: F4 (2 steps), step 6: G4 (2 steps)...) for the main hook & verse contour so a synthesizer reproduces the true tune accurately.`;
+2. TEMPO & KEY: Verified real-world BPM, Time Signature (4/4, 3/4, or 6/8), Musical Key & Scale/Raga (e.g., D minor, Eb major, Bb minor, G# minor, Raga Bhairav).
+3. LYRICS CADENCE & EMOTION: Summarize the iconic hook/chorus theme, lyrics emotion, and exact vocal rhythm/syllable cadence (do NOT paste full copyrighted lyric sheets—focus on the hook phrasing, pauses, and rhythmic melody alignment).
+4. SOUND & GROOVE: Describe the exact signature instruments, bassline style, chord texture, octave register, and drum groove of the original recording (e.g., Punjabi urban pop 808 + bright pluck vs tropical dancehall house pluck+Rhodes vs rock/pop piano+guitar vs Gujarati Navratri dakla hourglass drum + manjira + shehnai).
+5. EXACT CHORDS (per bar): Write 4 to 8 bar-by-bar chord symbols matching the actual song (e.g. Bar 0: Bbm, Bar 1: Gb, Bar 2: Ab, Bar 3: Fm).
+6. EXACT MELODY NOTES (pitch-by-pitch): Transcribe the actual recognizable vocal/hook & verse melody across 8 to 16 bars at 16 steps/bar using exact scientific pitch notation (e.g., step 0: Bb4 (4 steps), step 4: C5 (2 steps), step 6: Db5 (2 steps)...) so Tonewright reproduces the real tune accurately.`;
 
-      const searchResp = await withGeminiRetry(
-        () =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: researchPrompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-            },
-          }),
+      const { response: searchResp } = await generateWithModelFallback(
+        ai,
+        (model, _attempt, isLite) => ({
+          model,
+          contents: researchPrompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            ...(isLite ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+          },
+        }),
         0,
-        24000
+        16000
       );
 
       const text = (searchResp.text ?? '').trim();
@@ -466,11 +744,19 @@ Provide a concise, deeply accurate musical breakdown covering:
         return;
       }
 
+      const canSearchCatalog = isSongSearchCandidate(prompt);
+      const catalogResult = canSearchCatalog
+        ? await fetchPublicTrackHints(prompt)
+        : { hintsText: '', bestMatch: null };
+
       if (!process.env.GEMINI_API_KEY) {
         res.json({
           plan: null,
           fallback: true,
-          warning: 'Web song search & AI Producer require GEMINI_API_KEY in Settings > Secrets; composed with the studio engine.',
+          catalogMatch: catalogResult.bestMatch,
+          warning: catalogResult.bestMatch
+            ? `Matched "${catalogResult.bestMatch.title}" by ${catalogResult.bestMatch.artist}; add GEMINI_API_KEY in Secrets for deep lyric & note-by-note Web Search transcription.`
+            : 'Web song search & AI Producer require GEMINI_API_KEY in Settings > Secrets; composed with the studio engine.',
         });
         return;
       }
@@ -479,12 +765,13 @@ Provide a concise, deeply accurate musical breakdown covering:
       let songResearch = '';
       let sources: { title: string; url: string }[] = [];
 
-      if (isSongSearchCandidate(prompt)) {
-        const catalogHints = await fetchPublicTrackHints(prompt);
-        const grounded = await researchSongWithGoogleSearch(ai, prompt, catalogHints);
+      if (canSearchCatalog) {
+        const grounded = await researchSongWithGoogleSearch(ai, prompt, catalogResult.hintsText);
         songResearch = [
           grounded.researchSummary,
-          catalogHints && !grounded.researchSummary ? `Catalog matches:\n${catalogHints}` : '',
+          catalogResult.hintsText && !grounded.researchSummary
+            ? `Catalog matches:\n${catalogResult.hintsText}`
+            : '',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -493,61 +780,79 @@ Provide a concise, deeply accurate musical breakdown covering:
 
       const modeInstruction = mixModern
         ? 'ARRANGEMENT MODE: MIX MODERN — Keep the user’s exact featured instrument(s)/song melody/scale/motif authentic, and blend tasteful modern studio drums, warm bass, and harmonic backing around it.'
-        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Match the true sound of the request:\n   * If it is a REAL-WORLD MODERN SONG (Punjabi/Hindi/Telugu/Malayalam/Bhojpuri/English pop, rap, hip-hop, tropical house, R&B, film dance track like Blue Eyes, Brown Rang, Fine Shyt, Sirra, Passionfruit, Baby), use its REAL modern studio production (`arrangementAuthenticity: "modern_song"`, real pop/trap/house/boombap genre, 808/synth/piano/guitar patches, modern beat)—NEVER force Sitar/Tanpura/Tabla onto a modern pop/rap track!\n   * If it is a TRADITIONAL FOLK / DEVOTIONAL / CLASSICAL / SOLO CULTURAL DRUM piece (e.g. Gujarati "dakla", "dhol", "damru", "tabla", "bhajan", "raga yaman", "sitar relaxation"), keep it 100% pure cultural/acoustic (`arrangementAuthenticity: "traditional_folk"` or `"classical"`) with zero unrequested Western EDM synths.';
+        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Match the true sound of the request:\n   * If it is a REAL-WORLD MODERN SONG (Punjabi/Hindi/Telugu/Malayalam/Bhojpuri/Gujarati/English pop, rap, hip-hop, tropical house, R&B, film dance track like Blue Eyes, Brown Rang, Fine Shyt, Sirra/Siarra, Passionfruit, Baby), use its REAL modern studio production (`arrangementAuthenticity: "modern_song"`, real pop/trap/house/boombap genre, 808/synth/piano/guitar patches, modern beat)—NEVER force Sitar/Tanpura/Tabla onto a modern pop/rap track!\n   * If it is a TRADITIONAL FOLK / DEVOTIONAL / CLASSICAL / SOLO CULTURAL DRUM piece (e.g. Gujarati "dakla", "garba", "dhol", "damru", "tabla", "bhajan", "raga yaman", "sitar relaxation"), keep it 100% pure cultural/acoustic (`arrangementAuthenticity: "traditional_folk"` or `"classical"`) with zero unrequested Western EDM synths.';
 
       const systemInstruction = `You are the Master Music Producer & Transcriber for Tonewright, an interactive multi-track Web Audio studio.
 Your highest priority is 100% SONG & PROMPT FIDELITY—whatever real song, singer, language, folk tradition, instrument, or atmosphere the user writes MUST be reproduced authentically.
 ${modeInstruction}
 
 Strict fidelity rules:
-1. REAL-WORLD SONGS IN ANY LANGUAGE (Hindi, Punjabi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, English, Spanish, Korean, etc.):
-   - When the Web Search Research identifies a real-world song (even with typos in artist or title like "honey sighn blue eyes", "fine shyt of guru randhava", "siarra", "brown rang", "baby", "passionfruit", "dakla"), set \`isRealWorldSong: true\`, fill \`matchedSongTitle\`, \`matchedArtist\`, \`songLanguage\`, and \`arrangementAuthenticity\`.
-   - Use the song's REAL BPM, Time Signature, Musical Key, Scale/Raga, and Instrument Palette!
+1. REAL-WORLD SONGS IN ANY LANGUAGE (Hindi, Punjabi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, Bengali, English, Spanish, Korean, etc.):
+   - When the Web Search Research or Catalog Match identifies a real-world song (even with typos in artist or title like "honey sighn blue eyes", "fine shyt of guru randhava", "siarra", "brown rang", "baby", "passionfruit", "dakla"), set \`isRealWorldSong: true\`, fill \`matchedSongTitle\`, \`matchedArtist\`, \`songLanguage\`, and \`arrangementAuthenticity\`.
+   - Use the song's REAL BPM, Time Signature, Musical Key, Scale/Raga, and Instrument Palette across EVERY slot (\`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`)!
    - MUST transcribe the song's actual recognizable vocal/hook melody pitch-by-pitch into \`exactMelody\` (24 to 96 notes spanning 8-16 bars at 16 steps/bar, exact scientific pitch names like "D4", "F#4", "Bb3", "Eb5", accurate \`step\` timing, \`durSteps\`, \`vel\`) and bar-by-bar chords into \`exactChords\`!
    - Also write \`verseLeadPhrase\` and \`chorusLeadPhrase\` matching the song's contour, plus \`customDrumPattern\`, \`bassPattern16\`, and \`chordPattern16\` tailored to that exact song's beat pocket!
-   - Summarize the song's hook theme, mood, and rhythmic lyric phrasing concisely in \`lyricConcept\`.
+   - Summarize the song's hook theme, lyrics emotion, and rhythmic syllable cadence concisely in \`lyricConcept\`.
 2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "dhol", "damru", "tabla", "dholak", "nagara", "solo violin", "sitar relaxation"):
    - If the user asks for ANY standalone drum such as "dhol", "tabla", "dholak", "nagara", or "damru" without naming melodic instruments, set \`kit\` to that drum (e.g. \`"dhol"\`), set \`drums: true\`, write an authentic idiomatic \`customDrumPattern\`, use an authentic festive/traditional BPM (e.g. 116 BPM for dhol, 104 BPM for damru), give a natural authentic title (like "Punjabi Dhol" or "Dhol Rhythm"—NEVER "Velvet..."!), and mute unrelated chords/bass/pad/arp/lead via \`sectionOverrides\`!
    - For Gujarati "dakla": treat it as authentic Gujarati Navratri folk (\`genre: "hindustani"\`, \`kit: "damru"\` or \`"dhol"\`, energetic 4/4 or 6/8 folk percussion, \`shehnai\` / \`vocalhum\` traditional chant melody + \`exactMelody\`, \`arrangementAuthenticity: "traditional_folk"\`).
-3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind"). Set \`texture: "none"\` unless the user asks for rain, wind, ocean, or vinyl crackle (or a real lo-fi track genuinely calls for soft vinyl warmth).
-4. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 28—never muddy/distorted) and \`brightness\` between 60 and 86 so instruments sound crisp and clear.
-5. Song length target is ${bars} bars.`;
+3. INSTRUMENT PRECISION: Choose the exact requested instruments cleanly across \`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`. When the prompt names specific Indian or acoustic instruments (e.g. "dhol, harmonium, damru, shehnai, tabla, tanpura, sitar"), use ONLY those requested timbres (NEVER substitute bansuri or "Velvet Dusk" clichés!) and give an authentic cultural/instrument title. Otherwise, never default lazily to piano unless the song genuinely features piano!
+4. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind"). Set \`texture: "none"\` unless the user asks for rain, wind, ocean, or vinyl crackle (or a real lo-fi track genuinely calls for soft vinyl warmth).
+5. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 24—never muddy/distorted) and \`brightness\` between 62 and 86 so notes flow silky, warm, and crystal clear.
+6. Song length target is ${bars} bars.`;
 
       const userContents = songResearch
         ? `User Request:
 """${prompt.slice(0, 4000)}"""
 
-Verified Web Search Song & Music Research (follow these real musical specs, BPM, key, chords, lyrics feel, instrumentation, and exact melody notes closely!):
+Verified Web Search Song, Lyrics Cadence & Music Research (follow these real musical specs, BPM, key, chords, instrumentation, and exact melody notes closely!):
 """
-${songResearch.slice(0, 9000)}
+${songResearch.slice(0, 9500)}
 """
 
 Compile the complete structured JSON arrangement for Tonewright now.`
         : `Compose a faithful, expressive, richly musical multi-track arrangement for this prompt:\n"""${prompt.slice(0, 8000)}"""`;
 
-      const response = await withGeminiRetry((attempt) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+      const { response, modelUsed } = await generateWithModelFallback(
+        ai,
+        (model, attempt, isLite) => ({
+          model,
           contents: userContents,
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: COMPOSE_SCHEMA,
-            thinkingConfig: {
-              thinkingLevel: attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-            },
+            ...(isLite
+              ? {}
+              : {
+                  thinkingConfig: {
+                    thinkingLevel: attempt === 0 && songResearch ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+                  },
+                }),
           },
-        })
+        }),
+        1,
+        24000
       );
 
       const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        res.json({ plan: null, fallback: true, warning: 'AI Producer returned an empty plan; using local studio engine.' });
+      const plan = safeParseAiJson(rawText);
+      if (!plan) {
+        res.json({
+          plan: null,
+          fallback: true,
+          catalogMatch: catalogResult.bestMatch,
+          warning: 'AI Producer returned an empty or invalid plan; using local studio engine.',
+        });
         return;
       }
 
-      const plan = JSON.parse(rawText);
-      res.json({ plan, sources, model: 'gemini-4-hydrogen' });
+      res.json({
+        plan,
+        sources,
+        catalogMatch: catalogResult.bestMatch,
+        model: modelUsed,
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to generate composition plan.';
       if (/API_KEY|GEMINI_API_KEY|401|403/i.test(message)) {
@@ -558,7 +863,9 @@ Compile the complete structured JSON arrangement for Tonewright now.`
         res.json({
           plan: null,
           fallback: true,
-          warning: 'AI Producer is experiencing high demand; composed directly with the studio engine.',
+          warning: /429|RESOURCE_EXHAUSTED|quota/i.test(message)
+            ? 'Gemini API daily quota reached; composed directly with the local studio engine.'
+            : 'AI Producer is experiencing high demand; composed directly with the studio engine.',
         });
         return;
       }
@@ -583,14 +890,15 @@ Compile the complete structured JSON arrangement for Tonewright now.`
       }
 
       const ai = getAiClient();
-      const response = await withGeminiRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+      const { response } = await generateWithModelFallback(
+        ai,
+        (model, _attempt, isLite) => ({
+          model,
           contents: `Expand this short music prompt into one vivid, specific 1-2 sentence production brief specifying genre, groove/BPM feel, key & scale mood, specific lead/chord/bass instruments, percussion style, dynamic arc, and atmosphere. Keep it under 48 words, plain prose only:\n"${prompt.slice(0, 1000)}"`,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        })
+          config: isLite ? undefined : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+        }),
+        1,
+        18000
       );
 
       const enhanced = (response.text ?? '').trim().replace(/^["']|["']$/g, '');
@@ -617,18 +925,19 @@ Compile the complete structured JSON arrangement for Tonewright now.`
       const entropy = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
       const ai = getAiClient();
-      const response = await withGeminiRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+      const { response } = await generateWithModelFallback(
+        ai,
+        (model, _attempt, isLite) => ({
+          model,
           contents: `Invent ONE completely original, vivid music production prompt (22–42 words, plain single sentence/prose—no quotes, no bullet points, no markdown).
 Creative seed [${entropy}]: Draw inspiration from ${regionHint} around ${bpmHint} BPM, ${arcHint}, ${texHint}.
 Include specific playable instruments (such as Rhodes, tenor sax, nylon guitar, upright bass, sitar, bansuri, strings, choir, kalimba, sub bass, or taiko/tabla/brushes), a musical key/mode, and mood.
 Do NOT repeat or closely resemble any of these recent prompts:
 ${recent.map((r, i) => `${i + 1}. ${r}`).join('\n') || '(none)'}`,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        })
+          config: isLite ? undefined : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+        }),
+        1,
+        18000
       );
 
       const invented = (response.text ?? '').trim().replace(/^["']|["']$/g, '');
@@ -727,31 +1036,38 @@ ${videoMetaText ? `\nVideo duration/dimensions metadata:\n${videoMetaText}` : ''
       parts.push({ text: taskPrompt });
 
       const ai = getAiClient();
-      const response = await withGeminiRetry((attempt) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+      const { response, modelUsed } = await generateWithModelFallback(
+        ai,
+        (model, attempt, isLite) => ({
+          model,
           contents: { parts },
           config: {
             systemInstruction: `You are Tonewright's Master Audio Decoder & Visual Film Composer.
 Always prioritize concrete visual subject, cultural authenticity, and narrative action over generic color stereotypes.
-Return strict JSON adhering to the schema. Ensure every patch ID matches the schema allowlists, keep warmth <= 26 for pristine clarity, and produce deeply faithful musical results.`,
+Return strict JSON adhering to the schema. Ensure every patch ID matches the schema allowlists, keep warmth <= 24 for pristine clarity, and produce deeply faithful musical results.`,
             responseMimeType: 'application/json',
             responseSchema: ANALYZE_MEDIA_SCHEMA,
-            thinkingConfig: {
-              thinkingLevel: attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
-            },
+            ...(isLite
+              ? {}
+              : {
+                  thinkingConfig: {
+                    thinkingLevel: attempt === 0 ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+                  },
+                }),
           },
-        })
+        }),
+        1,
+        28000
       );
 
       const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        res.json({ plan: null, fallback: true, warning: 'AI analyzer returned empty output; using studio signal analysis.' });
+      const plan = safeParseAiJson(rawText);
+      if (!plan) {
+        res.json({ plan: null, fallback: true, warning: 'AI analyzer returned empty or invalid output; using studio signal analysis.' });
         return;
       }
 
-      const plan = JSON.parse(rawText);
-      res.json({ plan, model: 'gemini-4-hydrogen' });
+      res.json({ plan, model: modelUsed });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Media analysis failed.';
       if (/API_KEY|GEMINI_API_KEY|401|403/i.test(message)) {
@@ -763,6 +1079,333 @@ Return strict JSON adhering to the schema. Ensure every patch ID matches the sch
           plan: null,
           fallback: true,
           warning: 'AI analyzer busy; composed directly from signal & visual analysis.',
+        });
+        return;
+      }
+      res.status(500).json({ error: message });
+    }
+  });
+
+  function parseYouTubeUrl(rawUrl: string): { videoId: string; canonicalUrl: string } | null {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return null;
+    try {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const u = new URL(normalized);
+      const host = u.hostname.toLowerCase().replace(/^www\./, '');
+      const validHost =
+        host === 'youtube.com' ||
+        host === 'm.youtube.com' ||
+        host === 'music.youtube.com' ||
+        host === 'youtu.be' ||
+        host === 'youtube-nocookie.com';
+      if (!validHost) return null;
+
+      let videoId = '';
+      if (host === 'youtu.be') {
+        videoId = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
+      } else {
+        const vParam = u.searchParams.get('v');
+        if (vParam) {
+          videoId = vParam;
+        } else {
+          const pathMatch = u.pathname.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{11})/);
+          if (pathMatch) videoId = pathMatch[1];
+        }
+      }
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+      return {
+        videoId,
+        canonicalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchYouTubeOEmbed(canonicalUrl: string): Promise<{
+    title: string;
+    authorName: string;
+    thumbnailUrl?: string;
+  } | null> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+      const resp = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'TonewrightStudio/1.0' },
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        title?: string;
+        author_name?: string;
+        thumbnail_url?: string;
+      };
+      return {
+        title: String(data.title || '').trim(),
+        authorName: String(data.author_name || '').trim(),
+        thumbnailUrl: data.thumbnail_url ? String(data.thumbnail_url) : undefined,
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function fetchYouTubePageMeta(canonicalUrl: string): Promise<{
+    title: string;
+    authorName: string;
+    description: string;
+  } | null> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3200);
+    try {
+      const resp = await fetch(canonicalUrl, {
+        signal: ctrl.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!resp.ok) return null;
+      const html = await resp.text();
+      const decodeHtml = (s: string) =>
+        s
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .trim();
+      const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
+      const rawTitle = titleMatch ? decodeHtml(titleMatch[1]).replace(/\s*-\s*YouTube\s*$/i, '') : '';
+      const authorMatch = html.match(/"ownerChannelName"\s*:\s*"([^"]+)"/) || html.match(/"author"\s*:\s*"([^"]+)"/);
+      const authorName = authorMatch ? authorMatch[1].replace(/\\u0026/g, '&').trim() : '';
+      const descMatch = html.match(/<meta\s+name="description"\s+content="([^"]*)"/i);
+      const description = descMatch ? decodeHtml(descMatch[1]).slice(0, 320) : '';
+      if (!rawTitle && !authorName) return null;
+      return { title: rawTitle, authorName, description };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function validateAndRepairDecodedPlan(plan: Record<string, unknown> | null): Record<string, unknown> | null {
+    if (!plan) return null;
+    const repairTrackNotes = (arr: unknown): unknown[] => {
+      if (!Array.isArray(arr)) return [];
+      const cleaned = arr
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          ...item,
+          step: Math.max(0, Math.round(Number(item.step) || 0)),
+          durSteps: Math.max(1, Math.min(32, Math.round(Number(item.durSteps) || 2))),
+          vel: Math.max(0.25, Math.min(1, Number(item.vel) || 0.8)),
+        }))
+        .sort((a, b) => a.step - b.step);
+      return cleaned;
+    };
+    const exactMelody = repairTrackNotes(plan.exactMelody);
+    const exactBass = repairTrackNotes(plan.exactBass);
+    const exactChords = Array.isArray(plan.exactChords)
+      ? plan.exactChords
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            ...item,
+            bar: Math.max(0, Math.round(Number(item.bar) || 0)),
+          }))
+          .sort((a, b) => a.bar - b.bar)
+      : [];
+    return {
+      ...plan,
+      exactMelody,
+      exactBass,
+      exactChords,
+    };
+  }
+
+  app.post('/api/analyze-youtube', async (req, res) => {
+    try {
+      const rawUrl = String(req.body?.url ?? '').trim();
+      const targetBars = Math.max(8, Math.min(64, Number(req.body?.bars) || 32));
+      const mixModern = Boolean(req.body?.mixModern);
+
+      const parsed = parseYouTubeUrl(rawUrl);
+      if (!parsed) {
+        res.status(400).json({
+          error:
+            'Please paste a valid YouTube video URL (youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., or music.youtube.com).',
+        });
+        return;
+      }
+
+      const [oembed, pageMeta] = await Promise.all([
+        fetchYouTubeOEmbed(parsed.canonicalUrl),
+        fetchYouTubePageMeta(parsed.canonicalUrl),
+      ]);
+      const resolvedTitle = oembed?.title || pageMeta?.title || '';
+      const resolvedChannel = oembed?.authorName || pageMeta?.authorName || '';
+      const searchHintQuery = [resolvedTitle, resolvedChannel].filter(Boolean).join(' ').trim();
+      const catalogResult = searchHintQuery
+        ? await fetchPublicTrackHints(searchHintQuery)
+        : { hintsText: '', bestMatch: null };
+
+      const videoInfo = {
+        videoId: parsed.videoId,
+        canonicalUrl: parsed.canonicalUrl,
+        title: resolvedTitle || catalogResult.bestMatch?.title || `YouTube Track (${parsed.videoId})`,
+        channel: resolvedChannel || catalogResult.bestMatch?.artist || '',
+        thumbnailUrl: oembed?.thumbnailUrl || `https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`,
+      };
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.json({
+          plan: null,
+          fallback: true,
+          videoInfo,
+          catalogMatch: catalogResult.bestMatch,
+          warning:
+            'Full YouTube audio track decoding requires GEMINI_API_KEY in Secrets; composed from video metadata.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      const modeInstruction = mixModern
+        ? 'ARRANGEMENT MODE: MIX MODERN — Keep the video’s real melody, chords, bassline, and signature instruments authentic and pair cleanly with tight modern groove backing.'
+        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Match the video audio track faithfully: preserve its exact acoustic, folk, rock, pop, electronic, or classical instruments and tuning without forcing unrelated synths.';
+
+      const systemInstruction = `You are Tonewright's Master Multi-Track Audio Transcriber & Song Arranger.
+Your mission is to decode EVERY musical track of a YouTube song and reconstruct an exact studio arrangement:
+1. Extract the exact recognizable vocal/lead melody pitch-by-pitch into \`exactMelody\` (24 to 72 notes across 4-12 bars at 16 steps/bar, exact scientific pitch names like D4, F#4, Bb4, Eb5 — NEVER return empty []!), the signature bassline into \`exactBass\` (8 to 32 notes like F#2, D2, B1 — NEVER empty []!) plus \`bassPattern16\`, and bar-by-bar chord symbols into \`exactChords\` (NEVER empty []!).
+2. Decode the exact BPM, Time Signature (4/4, 3/4, or 6/8), Key, Scale/Raga, and Concert Pitch Tuning offset \`tuningCents\` (-50 to +50 relative to A4=440 Hz; 0 if standard).
+3. Select the closest real instruments from the schema allowlists across ALL 5 slots (\`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`) + drum \`kit\` and exact 16-step \`customDrumPattern\`.
+4. Set \`isRealWorldSong: true\`, fill \`matchedSongTitle\`, \`matchedArtist\`, \`songLanguage\`, \`arrangementAuthenticity\`, \`lyricConcept\`, \`sceneSummary\`, and \`detectedLanguageOrStyle\`.
+5. Keep \`warmth\` cleanly <= 24 and \`brightness\` 64-86 so the reconstructed mix sounds silky, clear, and smooth.`;
+
+      const videoMetadataBlock = [
+        `YouTube URL: ${parsed.canonicalUrl}`,
+        resolvedTitle ? `Video Title: ${resolvedTitle}` : '',
+        resolvedChannel ? `Channel / Artist: ${resolvedChannel}` : '',
+        pageMeta?.description ? `Video Description: ${pageMeta.description}` : '',
+        catalogResult.hintsText ? `Catalog Matches:\n${catalogResult.hintsText}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const decodePromptText = `Deeply decode all musical tracks from this YouTube video across ~${targetBars} bars:
+${modeInstruction}
+${videoMetadataBlock ? `\nMetadata context:\n${videoMetadataBlock}\n` : ''}
+Transcribe non-empty \`exactMelody\` (actual hook & verse pitches starting at step 0), non-empty \`exactBass\`, non-empty \`exactChords\`, exact 16-step drum groove (\`customDrumPattern\`), exact BPM, time signature, key, scale/raga, concert tuning (\`tuningCents\`), and exact studio instruments across all 5 slots (\`lead\`, \`chords\`, \`pad\`, \`arp\`, \`bass\`, \`kit\`).`;
+
+      let plan: Record<string, unknown> | null = null;
+      let modelUsed = PRIMARY_MODEL;
+      let sources: { title: string; url: string }[] = [{ title: videoInfo.title, url: parsed.canonicalUrl }];
+      let usedFallbackSearch = false;
+
+      // 1) Try direct multimodal YouTube video decoding first
+      try {
+        const directRes = await generateWithModelFallback(
+          ai,
+          (model, _attempt, isLite) => ({
+            model,
+            contents: {
+              parts: [
+                { fileData: { fileUri: parsed.canonicalUrl, mimeType: 'video/mp4' } },
+                { text: decodePromptText },
+              ],
+            },
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: YOUTUBE_DECODE_SCHEMA,
+              ...(isLite ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+            },
+          }),
+          0,
+          32000
+        );
+        modelUsed = directRes.modelUsed;
+        plan = validateAndRepairDecodedPlan(safeParseAiJson((directRes.response.text ?? '').trim()));
+      } catch (directErr: unknown) {
+        const directMsg = directErr instanceof Error ? directErr.message : String(directErr || '');
+        if (/API_KEY|GEMINI_API_KEY|401|403/i.test(directMsg)) {
+          throw directErr;
+        }
+        plan = null;
+      }
+
+      // 2) If direct fileUri decoding failed OR skipped melody transcription, run 1 concise search-grounded decode pass
+      const melodyCount = Array.isArray(plan?.exactMelody) ? (plan!.exactMelody as unknown[]).length : 0;
+      if (!plan || melodyCount < 6) {
+        usedFallbackSearch = true;
+        const querySeed = searchHintQuery || `youtube song ${parsed.videoId}`;
+        const grounded = await researchSongWithGoogleSearch(ai, querySeed, catalogResult.hintsText);
+        if (grounded.sources.length > 0) {
+          sources = [
+            { title: videoInfo.title, url: parsed.canonicalUrl },
+            ...grounded.sources.filter((s) => s.url !== parsed.canonicalUrl),
+          ].slice(0, 5);
+        }
+
+        const synthRes = await generateWithModelFallback(
+          ai,
+          (model, _attempt, isLite) => ({
+            model,
+            contents: `${decodePromptText}\n\nVerified Song & Chord/Note Research:\n${grounded.researchSummary || videoMetadataBlock}\n\nIMPORTANT: Every track array (\`exactMelody\`, \`exactBass\`, \`exactChords\`) MUST be populated with the real song notes starting at step 0.`,
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: YOUTUBE_DECODE_SCHEMA,
+              ...(isLite ? {} : { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }),
+            },
+          }),
+          1,
+          26000
+        );
+        modelUsed = synthRes.modelUsed;
+        const repaired = validateAndRepairDecodedPlan(safeParseAiJson((synthRes.response.text ?? '').trim()));
+        if (repaired) plan = repaired;
+      }
+
+      if (!plan) {
+        res.json({
+          plan: null,
+          fallback: true,
+          videoInfo,
+          sources,
+          catalogMatch: catalogResult.bestMatch,
+          warning: 'YouTube audio decoder returned empty output; composed from video metadata.',
+        });
+        return;
+      }
+
+      res.json({
+        plan: { ...plan, sourceUrl: parsed.canonicalUrl },
+        videoInfo,
+        sources,
+        catalogMatch: catalogResult.bestMatch,
+        usedFallbackSearch,
+        model: modelUsed,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'YouTube decoding failed.';
+      if (/API_KEY|GEMINI_API_KEY|401|403/i.test(message)) {
+        res.status(401).json({ error: message });
+        return;
+      }
+      if (isTransientAiError(err)) {
+        res.json({
+          plan: null,
+          fallback: true,
+          warning: /429|RESOURCE_EXHAUSTED|quota/i.test(message)
+            ? 'Gemini API daily quota reached; composed fallback arrangement from YouTube metadata.'
+            : 'YouTube audio decoder is busy; composed fallback from metadata.',
         });
         return;
       }

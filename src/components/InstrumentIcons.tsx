@@ -41,7 +41,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (['piano', 'epiano', 'organ', 'clavinet', 'celesta', 'toypiano', 'melodica'].includes(p)) {
+  if (['piano', 'feltpiano', 'epiano', 'fmkeys', 'organ', 'clavinet', 'celesta', 'toypiano', 'melodica'].includes(p)) {
     return (
       <svg {...baseProps}>
         <path d="M3 12c0-4.5 3-7 7-7 3.5 0 4.5 3.5 8 4 1.8.25 3 1.4 3 3v7H3v-7z" />
@@ -73,7 +73,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'sarod' || p === 'oud' || p === 'pipa' || p === 'saz' || p === 'folkpluck' || p === 'bulbul') {
+  if (p === 'sarod' || p === 'oud' || p === 'rabab' || p === 'pipa' || p === 'saz' || p === 'folkpluck' || p === 'tumbi' || p === 'bulbul') {
     return (
       <svg {...baseProps}>
         <path d="M4.5 16c0-3 2.5-5.5 5.8-5.5 2 0 3.2 1 3.7 2.2L19 6.5l1.5-2" />
@@ -122,7 +122,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
   }
 
   // === Guitars, Banjo, Harp, Kora, Guzheng ===
-  if (['acousticguitar', 'nylon', 'ukulele', 'mandolin', 'charango', 'balalaika', 'pedalsteel'].includes(p)) {
+  if (['acousticguitar', 'nylon', 'ukulele', 'mandolin', 'bouzouki', 'charango', 'balalaika', 'pedalsteel'].includes(p)) {
     return (
       <svg {...baseProps}>
         <path d="M13 10.5L19.5 4M18 3.5l2.5 2.5" />
@@ -131,7 +131,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'electricguitar' || p === 'bassguitar' || p === 'keytar') {
+  if (['electricguitar', 'distguitar', 'mutedguitar', 'jazzguitar', 'bassguitar', 'slapbass', 'keytar'].includes(p)) {
     return (
       <svg {...baseProps}>
         <path d="M13.5 10.5L20 4M18.5 3.5l2 2" />
@@ -157,7 +157,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'guzheng') {
+  if (p === 'guzheng' || p === 'koto') {
     return (
       <svg {...baseProps}>
         <path d="M3 15l18-5v4.5L3 18.5V15z" />
@@ -167,7 +167,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
   }
 
   // === Wind, Reeds & Brass ===
-  if (['bansuri', 'flute', 'piccolo', 'recorder'].includes(p)) {
+  if (['bansuri', 'algoza', 'flute', 'piccolo', 'recorder', 'shakuhachi'].includes(p)) {
     return (
       <svg {...baseProps}>
         <path d="M3 15L20 7.5l1 2-17 7.5-1-2z" />
@@ -219,7 +219,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'trumpet' || p === 'trombone') {
+  if (p === 'trumpet' || p === 'trombone' || p === 'brasshit') {
     return (
       <svg {...baseProps}>
         <path d="M3 13h11l5.5-4v8L14 13" />
@@ -238,7 +238,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'harmonium' || p === 'shrutibox' || p === 'accordion') {
+  if (p === 'harmonium' || p === 'shrutibox' || p === 'accordion' || p === 'bandoneon') {
     return (
       <svg {...baseProps}>
         <rect x="4" y="6" width="16" height="13" rx="1.5" />
@@ -279,7 +279,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'handpan' || p === 'singingbowl' || p === 'jaltarang' || p === 'ghanta' || p === 'morsing' || p === 'glassharmonica') {
+  if (p === 'handpan' || p === 'steelpan' || p === 'singingbowl' || p === 'jaltarang' || p === 'ghanta' || p === 'morsing' || p === 'glassharmonica') {
     return (
       <svg {...baseProps}>
         <ellipse cx="12" cy="13.5" rx="8.5" ry="4.5" />
@@ -289,7 +289,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
       </svg>
     );
   }
-  if (p === 'kalimba') {
+  if (p === 'kalimba' || p === 'logdrum') {
     return (
       <svg {...baseProps}>
         <rect x="6" y="4" width="12" height="16" rx="3" />
@@ -300,7 +300,7 @@ export function InstrumentSymbol({ patch, className = 'w-4 h-4', ...rest }: Inst
   }
 
   // === Vocal & Electronic ===
-  if (p === 'vocalhum' || p === 'choir') {
+  if (p === 'vocalhum' || p === 'voxchop' || p === 'choir') {
     return (
       <svg {...baseProps}>
         <rect x="9" y="3.5" width="6" height="10" rx="3" />

@@ -1,4 +1,4 @@
-import { clamp, midiToName, mod12, parseNoteNameToMidi } from './theory';
+import { clamp, midiToName, mod12, parseNoteNameToMidi } from './theory.ts';
 
 export interface ParsedPianoEvent {
   step: number;

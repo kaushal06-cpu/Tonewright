@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
 import {
   Download,
+  ExternalLink,
   Film,
   Image as ImageIcon,
+  Link2,
   Music,
   Piano,
   RefreshCw,
@@ -23,6 +25,10 @@ interface MediaStudioPanelProps {
   exportingVideo: boolean;
   exportVideoPct: number;
   videoElRef: React.RefObject<HTMLVideoElement | null>;
+  youtubeUrlInput: string;
+  onChangeYoutubeUrl: (url: string) => void;
+  onAnalyzeYoutubeUrl: (url: string) => void;
+  onClearYoutubeUrl: () => void;
   onUploadFile: (file: File) => void;
   onReanalyzeMedia: () => void;
   onOpenNotesInKeys: () => void;
@@ -41,6 +47,10 @@ export function MediaStudioPanel({
   exportingVideo,
   exportVideoPct,
   videoElRef,
+  youtubeUrlInput,
+  onChangeYoutubeUrl,
+  onAnalyzeYoutubeUrl,
+  onClearYoutubeUrl,
   onUploadFile,
   onReanalyzeMedia,
   onOpenNotesInKeys,
@@ -150,6 +160,55 @@ export function MediaStudioPanel({
         </div>
       </div>
 
+      {/* Paste YouTube Video URL to decode all music tracks & instruments */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!analyzing && youtubeUrlInput.trim()) {
+            onAnalyzeYoutubeUrl(youtubeUrlInput);
+          }
+        }}
+        className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-0.5"
+      >
+        <div className="relative flex-1 min-w-0">
+          <Link2 className="w-3.5 h-3.5 text-[var(--tw-accent)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="url"
+            data-testid="youtube-url-input"
+            aria-label="YouTube video URL"
+            value={youtubeUrlInput}
+            onChange={(e) => onChangeYoutubeUrl(e.target.value)}
+            disabled={analyzing}
+            placeholder="Paste a YouTube video URL (youtube.com/watch?v=... or youtu.be/...) to decode exact music..."
+            className="w-full h-8 pl-8 pr-3 rounded-lg bg-[var(--tw-panel)] border border-[var(--tw-line2)] text-xs text-[var(--tw-fg)] placeholder:text-[var(--tw-muted)] focus:outline-none focus:border-[var(--tw-accent)] disabled:opacity-50"
+          />
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="submit"
+            data-testid="decode-youtube-btn"
+            disabled={analyzing || !youtubeUrlInput.trim()}
+            className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--tw-accent-soft)] border border-[var(--tw-accent)]/60 text-xs font-semibold text-[var(--tw-accent)] hover:bg-[var(--tw-accent)] hover:text-[var(--tw-accent-ink)] disabled:opacity-45 transition-colors whitespace-nowrap"
+          >
+            <Film className="w-3.5 h-3.5" />
+            Decode YouTube URL
+          </button>
+          {(youtubeUrlInput.trim() || media?.youtubeUrl) && (
+            <button
+              type="button"
+              data-testid="clear-youtube-url-btn"
+              disabled={analyzing}
+              onClick={onClearYoutubeUrl}
+              title="Clear YouTube URL"
+              className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg border border-[var(--tw-line2)] bg-[var(--tw-panel)] text-xs font-medium text-[var(--tw-muted)] hover:text-[var(--tw-fg)] hover:border-[var(--tw-fg2)] disabled:opacity-45 transition-colors whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5" />
+              Clear URL
+            </button>
+          )}
+        </div>
+      </form>
+
       {analyzing && (
         <div
           data-testid="media-analyzing-banner"
@@ -175,7 +234,33 @@ export function MediaStudioPanel({
                 />
               )}
 
-              {media.kind === 'video' && (
+              {media.kind === 'video' && media.youtubeUrl && (
+                <a
+                  href={media.youtubeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="relative group w-40 aspect-video rounded-lg overflow-hidden border border-[var(--tw-line2)] bg-black shrink-0"
+                  title="Open original video on YouTube"
+                >
+                  {media.thumbnailUrl ? (
+                    <img
+                      src={media.thumbnailUrl}
+                      alt={media.fileName}
+                      data-testid="youtube-thumbnail-preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full grid place-items-center text-[var(--tw-muted)]">
+                      <Film className="w-6 h-6" />
+                    </div>
+                  )}
+                  <span className="absolute bottom-1 right-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-medium text-white">
+                    YouTube <ExternalLink className="w-2.5 h-2.5" />
+                  </span>
+                </a>
+              )}
+
+              {media.kind === 'video' && !media.youtubeUrl && (
                 <video
                   ref={videoElRef}
                   src={media.previewUrl}
@@ -258,7 +343,7 @@ export function MediaStudioPanel({
                 </button>
               )}
 
-              {media.kind === 'video' && (
+              {media.kind === 'video' && !media.youtubeUrl && (
                 <button
                   type="button"
                   data-testid="download-scored-video-btn"

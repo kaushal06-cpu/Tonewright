@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Copy, Sparkles, Trash2 } from 'lucide-react';
-import { scaleNotesInRange } from '../music/composer';
-import { midiToName, mod12 } from '../music/theory';
+import { computeTrackKeyboardDefaults, scaleNotesInRange } from '../music/composer';
+import { clamp, midiToName, mod12 } from '../music/theory';
 import type { CompositionSpec, GeneratedSong, ManualNoteEdit } from '../types/music';
 
 interface PianoRollPanelProps {
@@ -60,10 +60,23 @@ export function PianoRollPanel({
     return Math.min(Math.max(0, Math.floor(firstEv.t / spb)), Math.max(0, song.bars - 1));
   };
 
+  const initialDefaults = computeTrackKeyboardDefaults(spec, song, activeTrack);
   const [barOffset, setBarOffset] = useState(() => findFirstActiveBar(activeTrack));
-  const [noteLengthSteps, setNoteLengthSteps] = useState<number>(2);
+  const [noteLengthSteps, setNoteLengthSteps] = useState<number>(initialDefaults.quantizeSteps);
+  const [viewOctave, setViewOctave] = useState<number>(initialDefaults.pianoRollOctave);
   const [accentVel, setAccentVel] = useState(false);
   const [mobilePage, setMobilePage] = useState<0 | 1>(0);
+
+  const lastSyncRef = useRef<string>(`${song.seed}|${activeTrack}`);
+  useEffect(() => {
+    const key = `${song.seed}|${activeTrack}`;
+    if (lastSyncRef.current === key) return;
+    lastSyncRef.current = key;
+    const next = computeTrackKeyboardDefaults(spec, song, activeTrack);
+    setViewOctave(next.pianoRollOctave);
+    setNoteLengthSteps(next.quantizeSteps);
+    setBarOffset(findFirstActiveBar(activeTrack));
+  }, [song, spec, activeTrack]);
 
   const handleSelectTrack = (track: ManualNoteEdit['track']) => {
     onChangeActiveTrack(track);
@@ -87,7 +100,8 @@ export function PianoRollPanel({
       ? currentPlayingStep - stepStart
       : null;
 
-  const [lo, hi] = activeTrack === 'bass' ? [30, 54] : activeTrack === 'chords' ? [50, 74] : [58, 84];
+  const lo = clamp((viewOctave + 1) * 12 - 4, 24, 84);
+  const hi = clamp(lo + 22, 46, 108);
   const scalePitches = scaleNotesInRange(spec.keyPc, spec.scale, lo, hi).slice(-12).reverse();
 
   const barEvents = song.tracks[activeTrack].filter(
@@ -117,6 +131,30 @@ export function PianoRollPanel({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <div
+            className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--tw-panel2)] border border-[var(--tw-line)]"
+            role="group"
+            aria-label="Octave range"
+          >
+            <span className="font-mono-tab text-[10px] uppercase tracking-wider text-[var(--tw-muted)] px-1.5">
+              Oct
+            </span>
+            {[1, 2, 3, 4, 5, 6].map((oct) => (
+              <button
+                key={oct}
+                type="button"
+                onClick={() => setViewOctave(oct)}
+                className={`w-6 h-6 text-[11px] font-mono-tab font-semibold rounded transition-colors ${
+                  viewOctave === oct
+                    ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                    : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
+                }`}
+              >
+                {oct}
+              </button>
+            ))}
+          </div>
+
           <div
             className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--tw-panel2)] border border-[var(--tw-line)]"
             role="group"

@@ -11,6 +11,12 @@ import { playDrumHit, playFxEvent } from './drums';
 import { createMasterGraph, type MasterGraph } from './masterGraph';
 import { playPatch, startLivePatch, type LiveVoiceHandle } from './patches';
 
+export function midiToTunedFreq(midi: number, tuningCents = 0): number {
+  const base = mtof(midi);
+  if (!tuningCents) return base;
+  return base * Math.pow(2, clamp(tuningCents, -100, 100) / 1200);
+}
+
 export interface StudioStateSnapshot {
   spec: CompositionSpec;
   song: GeneratedSong;
@@ -36,6 +42,7 @@ class StudioAudioEngine {
   private timerId: number | null = null;
   private startAudioTime = 0;
   private startStep = 0;
+  private playSessionId = 0;
   private snapshot: StudioStateSnapshot | null = null;
   private sessionBuses: Record<TrackId, GainNode> | null = null;
   private sessionPanPool: Record<TrackId, StereoPannerNode[]> | null = null;
@@ -54,10 +61,31 @@ class StudioAudioEngine {
       }
       this.graph = createMasterGraph(this.ctx, true);
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if ((this.ctx.state as string) !== 'running') {
+      void this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  /** Synchronously primes and resumes Web Audio during a user gesture (required before async API calls). */
+  unlock(): Promise<void> {
+    const ctx = this.ensureContext();
+    try {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(g);
+      g.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock buffer failure
+    }
+    if ((ctx.state as string) !== 'running') {
+      return ctx.resume().catch(() => {});
+    }
+    return Promise.resolve();
   }
 
   /** Smoothly fades out & disconnects any ringing voices from the prior playback session. */
@@ -135,6 +163,7 @@ class StudioAudioEngine {
 
   play(snap: StudioStateSnapshot, fromStep?: number) {
     const ctx = this.ensureContext();
+    const sessionId = ++this.playSessionId;
     this.snapshot = snap;
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
@@ -149,7 +178,6 @@ class StudioAudioEngine {
     this.cursor = startS;
     this.nextStep = startS;
     this.startStep = startS;
-    this.startAudioTime = ctx.currentTime + 0.07;
     this.finished = false;
     this.playing = true;
 
@@ -157,14 +185,33 @@ class StudioAudioEngine {
     this.updateLive(snap);
     this.graph?.startTexture(snap.spec.texture);
 
-    this.scheduleLoop();
-    this.timerId = window.setInterval(() => this.scheduleLoop(), 25);
+    const beginScheduling = () => {
+      if (!this.playing || this.playSessionId !== sessionId || !this.ctx) return;
+      this.startAudioTime = this.ctx.currentTime + 0.06;
+      this.scheduleLoop();
+      if (this.timerId !== null) window.clearInterval(this.timerId);
+      this.timerId = window.setInterval(() => this.scheduleLoop(), 25);
+    };
+
+    if (ctx.state === 'running') {
+      beginScheduling();
+    } else {
+      void ctx
+        .resume()
+        .then(() => {
+          beginScheduling();
+        })
+        .catch(() => {
+          beginScheduling();
+        });
+    }
   }
 
   pause(snap: StudioStateSnapshot) {
     if (!this.playing) return;
     this.cursor = this.getPosition(snap);
     this.playing = false;
+    this.playSessionId++;
     if (this.timerId !== null) {
       window.clearInterval(this.timerId);
       this.timerId = null;
@@ -176,6 +223,7 @@ class StudioAudioEngine {
   stop() {
     this.playing = false;
     this.finished = false;
+    this.playSessionId++;
     this.cursor = 0;
     this.nextStep = 0;
     if (this.timerId !== null) {
@@ -195,7 +243,7 @@ class StudioAudioEngine {
   }
 
   getPosition(snap: StudioStateSnapshot): number {
-    if (!this.playing || !this.ctx) return this.cursor;
+    if (!this.playing || !this.ctx || this.ctx.state !== 'running') return this.cursor;
     const effBpm = snap.spec.bpm * this.playbackRate;
     const stepSec = 60 / (effBpm * 4);
     const elapsed = Math.max(0, this.ctx.currentTime - this.startAudioTime);
@@ -221,7 +269,8 @@ class StudioAudioEngine {
     if (!this.graph) return;
     const t = ctx.currentTime + 0.008;
     const sec = Math.max(0.16, (durSteps * 60) / (snap.spec.bpm * 4));
-    playPatch(patchName, ctx, this.graph.auditionBus, mtof(midi), t, sec, clamp(vel, 0.15, 0.94));
+    const tc = snap.spec.tuningCents || 0;
+    playPatch(patchName, ctx, this.graph.auditionBus, midiToTunedFreq(midi, tc), t, sec, clamp(vel, 0.15, 0.94));
   }
 
   previewChord(snap: StudioStateSnapshot, patchName: string, midis: number[], durSteps = 4, vel = 0.68) {
@@ -231,8 +280,9 @@ class StudioAudioEngine {
     const baseT = ctx.currentTime + 0.008;
     const sec = Math.max(0.28, (durSteps * 60) / (snap.spec.bpm * 4));
     const scaleVel = clamp(vel / Math.sqrt(Math.max(1, midis.length * 0.65)), 0.18, 0.8);
+    const tc = snap.spec.tuningCents || 0;
     midis.forEach((m, i) => {
-      playPatch(patchName, ctx, this.graph!.auditionBus, mtof(m), baseT + i * 0.012, sec, scaleVel);
+      playPatch(patchName, ctx, this.graph!.auditionBus, midiToTunedFreq(m, tc), baseT + i * 0.012, sec, scaleVel);
     });
   }
 
@@ -245,7 +295,14 @@ class StudioAudioEngine {
       prev.release(false);
       this.liveVoices.delete(keyId);
     }
-    const handle = startLivePatch(patchName, ctx, this.graph.auditionBus, mtof(midi), clamp(vel, 0.15, 0.94));
+    const tc = snap.spec.tuningCents || 0;
+    const handle = startLivePatch(
+      patchName,
+      ctx,
+      this.graph.auditionBus,
+      midiToTunedFreq(midi, tc),
+      clamp(vel, 0.15, 0.94)
+    );
     this.liveVoices.set(keyId, handle);
   }
 
@@ -274,7 +331,7 @@ class StudioAudioEngine {
     osc.frequency.setValueAtTime(isDownbeat ? 1560 : 1040, time);
     osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 680 : 480, time + 0.025);
     g.gain.setValueAtTime(0.0001, time);
-    g.gain.linearRampToValueAtTime(isDownbeat ? 0.22 : 0.12, time + 0.002);
+    g.gain.linearRampToValueAtTime(isDownbeat ? 0.28 : 0.16, time + 0.002);
     g.gain.exponentialRampToValueAtTime(0.0001, time + 0.04);
     osc.connect(g);
     g.connect(this.ctx.destination);
@@ -348,25 +405,30 @@ class StudioAudioEngine {
           const jitter = track === 'drums' && ev.lane === 'kick' ? 0 : Math.random() * human * 0.6;
           const tPlay = Math.max(now + 0.01, baseTime + dt + jitter);
           const durSec = Math.max(0.04, ev.d * stepSec);
-          const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.90);
+          const vel = clamp(ev.v * song.fadeAt(ev.t), 0.12, 0.94);
 
-          if (track === 'drums') {
-            playDrumHit(kit, ev.lane || 'kick', this.ctx, dst, tPlay, vel, ev.p);
-            if (ev.lane === 'kick' && style.sidechain > 0) {
-              this.graph.duckSidechain(tPlay, style.sidechain, effBpm);
+          try {
+            if (track === 'drums') {
+              playDrumHit(ev.kit || kit, ev.lane || 'kick', this.ctx, dst, tPlay, vel, ev.p);
+              if (ev.lane === 'kick' && style.sidechain > 0 && !(style.indian && !spec.mixModern)) {
+                this.graph.duckSidechain(tPlay, style.sidechain, effBpm);
+              }
+            } else if (track === 'fx') {
+              playFxEvent(ev.kind || 'impact', this.ctx, dst, tPlay, durSec, vel);
+            } else {
+              const patch = spec.patches[track] || style[track].patch[0];
+              let noteDst: AudioNode = dst;
+              if (ev.pan && Math.abs(ev.pan) > 0.04 && pool && pool.length === 5) {
+                const idx = clamp(Math.round((clamp(ev.pan, -0.45, 0.45) + 0.45) / 0.225), 0, 4);
+                noteDst = pool[idx];
+              }
+              const tc = spec.tuningCents || 0;
+              playPatch(patch, this.ctx, noteDst, midiToTunedFreq(ev.n, tc), tPlay, durSec, vel, {
+                from: ev.from ? midiToTunedFreq(ev.from, tc) : undefined,
+              });
             }
-          } else if (track === 'fx') {
-            playFxEvent(ev.kind || 'impact', this.ctx, dst, tPlay, durSec, vel);
-          } else {
-            const patch = spec.patches[track] || style[track].patch[0];
-            let noteDst: AudioNode = dst;
-            if (ev.pan && Math.abs(ev.pan) > 0.04 && pool && pool.length === 5) {
-              const idx = clamp(Math.round((clamp(ev.pan, -0.45, 0.45) + 0.45) / 0.225), 0, 4);
-              noteDst = pool[idx];
-            }
-            playPatch(patch, this.ctx, noteDst, mtof(ev.n), tPlay, durSec, vel, {
-              from: ev.from ? mtof(ev.from) : undefined,
-            });
+          } catch {
+            // Skip single problematic event without halting scheduler
           }
         }
       }
@@ -393,7 +455,7 @@ export async function renderSongOffline(
   graph.update({ spec, mix, master, texLevel: tex, eq });
   if (opts.only) {
     for (const t of TRACKS) {
-      graph.tracks[t].gain.value = opts.only === t ? clamp(mix[t].vol, 0, 1) * 0.74 : 0;
+      graph.tracks[t].gain.value = opts.only === t ? clamp(mix[t].vol, 0, 1) * 1.08 : 0;
     }
     if (opts.only === 'texture') graph.startTexture(spec.texture);
   } else {
@@ -409,11 +471,11 @@ export async function renderSongOffline(
     for (const ev of song.tracks[track]) {
       const tPlay = 0.02 + swingWarp(ev.t, spec.swing, swP) * stepSec;
       const durSec = Math.max(0.04, ev.d * stepSec);
-      const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.92);
+      const vel = clamp(ev.v * song.fadeAt(ev.t), 0.12, 0.94);
 
       if (track === 'drums') {
-        playDrumHit(kit, ev.lane || 'kick', off, dst, tPlay, vel, ev.p);
-        if (ev.lane === 'kick' && style.sidechain > 0) {
+        playDrumHit(ev.kit || kit, ev.lane || 'kick', off, dst, tPlay, vel, ev.p);
+        if (ev.lane === 'kick' && style.sidechain > 0 && !(style.indian && !spec.mixModern)) {
           graph.duckSidechain(tPlay, style.sidechain, spec.bpm);
         }
       } else if (track === 'fx') {
@@ -427,8 +489,9 @@ export async function renderSongOffline(
           panner.connect(dst);
           noteDst = panner;
         }
-        playPatch(patch, off, noteDst, mtof(ev.n), tPlay, durSec, vel, {
-          from: ev.from ? mtof(ev.from) : undefined,
+        const tc = spec.tuningCents || 0;
+        playPatch(patch, off, noteDst, midiToTunedFreq(ev.n, tc), tPlay, durSec, vel, {
+          from: ev.from ? midiToTunedFreq(ev.from, tc) : undefined,
         });
       }
     }
@@ -448,9 +511,10 @@ export async function renderSoloNotesOffline(opts: {
   notes: SoloOfflineRenderNote[];
   patchName: string;
   bpm: number;
+  tuningCents?: number;
   eq?: { bass: number; mid: number; treble: number };
 }): Promise<AudioBuffer> {
-  const { notes, patchName, bpm, eq = { bass: 1, mid: 0, treble: 1 } } = opts;
+  const { notes, patchName, bpm, tuningCents = 0, eq = { bass: 1, mid: 0, treble: 1 } } = opts;
   const sr = 44100;
   const stepSec = 60 / (clamp(bpm, 40, 210) * 4);
   const maxStepEnd = notes.reduce((m, n) => Math.max(m, n.step + n.durSteps), 4);
@@ -486,7 +550,7 @@ export async function renderSoloNotesOffline(opts: {
   for (const n of notes) {
     const tPlay = 0.04 + Math.max(0, n.step - offsetSteps) * stepSec;
     const durSec = Math.max(0.14, n.durSteps * stepSec);
-    playPatch(patchName, off, dst, mtof(n.midi), tPlay, durSec, clamp(n.vel, 0.2, 0.92));
+    playPatch(patchName, off, dst, midiToTunedFreq(n.midi, tuningCents), tPlay, durSec, clamp(n.vel, 0.2, 0.92));
   }
 
   return await off.startRendering();

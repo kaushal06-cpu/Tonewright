@@ -89,7 +89,8 @@ type WarmWaveKind =
   | 'reed'
   | 'hollow'
   | 'jawari'
-  | 'steel';
+  | 'steel'
+  | 'freeReed';
 
 /**
  * Octave-band-limited harmonic PeriodicWave with Lanczos sigma smoothing.
@@ -175,6 +176,12 @@ export function getWarmWave(ctx: BaseAudioContext, kind: WarmWaveKind, freq = 22
     for (let n = 1; n < N; n++) {
       imag[n] = (1 / Math.pow(n, 1.05)) * sigma(n, N) * Math.pow(0.91, n - 1);
     }
+  } else if (kind === 'freeReed') {
+    // Authentic brass free-reed Harmonium / Shruti spectrum: strong odd & even partials with nasal wooden box formants
+    for (let n = 1; n < N; n++) {
+      const nasal = n >= 2 && n <= 6 ? 1.24 : n <= 9 ? 0.96 : 0.72;
+      imag[n] = (1 / Math.pow(n, 0.82)) * nasal * sigma(n, N) * Math.pow(0.91, n - 1);
+    }
   }
 
   const pw = ctx.createPeriodicWave(real, imag, { disableNormalization: false });
@@ -192,7 +199,7 @@ export function biq(ctx: BaseAudioContext, type: BiquadFilterType, f: number, q?
   const b = ctx.createBiquadFilter();
   b.type = type;
   b.frequency.value = clamp(f, 20, Math.min(18000, ctx.sampleRate * 0.44));
-  if (q !== undefined) b.Q.value = Math.min(q, 4.8);
+  if (q !== undefined) b.Q.value = Math.min(q, 3.6);
   return b;
 }
 
@@ -229,21 +236,21 @@ function adsr(
   peak: number
 ): number {
   const p = g.gain;
-  const safeA = Math.max(0.005, a);
-  const safeDur = Math.max(dur, safeA + 0.015);
+  const safeA = Math.max(0.008, a);
+  const safeDur = Math.max(dur, safeA + 0.018);
   const rel = t + safeDur;
-  const safeR = Math.max(0.03, r);
+  const safeR = Math.max(0.045, r);
   p.setValueAtTime(0.0001, t);
   p.linearRampToValueAtTime(Math.max(0.0002, peak), t + safeA);
   const dEnd = Math.min(t + safeA + d, rel);
   const lvl =
-    dEnd >= t + safeA + d ? peak * s : peak * Math.max(s, 1 - (1 - s) * ((dEnd - t - safeA) / Math.max(0.005, d)));
+    dEnd >= t + safeA + d ? peak * s : peak * Math.max(s, 1 - (1 - s) * ((dEnd - t - safeA) / Math.max(0.006, d)));
   if (dEnd > t + safeA + 0.002) {
     p.exponentialRampToValueAtTime(Math.max(lvl, 0.0002), dEnd);
   }
   p.setValueAtTime(Math.max(lvl, 0.0002), rel);
-  const tailEnd = rel + safeR * 0.92;
-  const zeroAt = rel + safeR * 1.15;
+  const tailEnd = rel + safeR * 0.94;
+  const zeroAt = rel + safeR * 1.18;
   p.exponentialRampToValueAtTime(0.00015, tailEnd);
   p.linearRampToValueAtTime(0, zeroAt);
   return zeroAt + 0.025;
@@ -274,7 +281,7 @@ function slideTo(osc: OscillatorNode, f: number, from: number | undefined, t: nu
   const safeF = clamp(f, 20, 15500);
   if (from && Math.abs(Math.log2(from / safeF)) > 0.002) {
     osc.frequency.setValueAtTime(clamp(from, 20, 15500), t);
-    osc.frequency.exponentialRampToValueAtTime(safeF, t + gt);
+    osc.frequency.exponentialRampToValueAtTime(safeF, t + Math.max(0.025, gt));
   } else {
     osc.frequency.setValueAtTime(safeF, t);
   }
@@ -333,15 +340,15 @@ export const PATCHES: Record<string, PatchFn> = {
     const susTime = t + Math.min(0.24, len * 0.35);
     const relStart = t + len * 0.78;
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.66, t + 0.012);
-    g.gain.exponentialRampToValueAtTime(v * 0.45, susTime);
-    g.gain.setValueAtTime(v * 0.45, relStart);
-    g.gain.exponentialRampToValueAtTime(0.00015, t + len + 0.14);
-    g.gain.linearRampToValueAtTime(0, t + len + 0.2);
+    g.gain.linearRampToValueAtTime(v * 0.62, t + 0.016);
+    g.gain.exponentialRampToValueAtTime(v * 0.44, susTime);
+    g.gain.setValueAtTime(v * 0.44, relStart);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len + 0.16);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.22);
     osc.connect(g);
     g.connect(dst);
     osc.start(t);
-    osc.stop(t + len + 0.24);
+    osc.stop(t + len + 0.25);
 
     // Subtle warm 2nd harmonic so sub-bass reads cleanly on smaller speakers without mud
     const o2 = makeOsc(ctx, 'triangle', f * 2, t, t + len * 0.55 + 0.12);
@@ -489,21 +496,21 @@ export const PATCHES: Record<string, PatchFn> = {
 
     const out = ctx.createGain();
     out.gain.setValueAtTime(0.0001, t);
-    out.gain.linearRampToValueAtTime(peakGain, t + 0.004);
+    out.gain.linearRampToValueAtTime(peakGain, t + 0.008);
     out.gain.exponentialRampToValueAtTime(strikeEndGain, afterStrike);
     if (heldDecay > afterStrike + 0.015) {
       out.gain.exponentialRampToValueAtTime(levelAtRel, heldDecay);
     }
-    out.gain.setTargetAtTime(0.0001, damperRel, dampTime * 0.34);
+    out.gain.setTargetAtTime(0.0001, damperRel, dampTime * 0.36);
     out.gain.linearRampToValueAtTime(0, stop - 0.015);
 
     const bodyEQ = biq(ctx, 'peaking', 235, 0.75);
-    bodyEQ.gain.value = 2.0;
-    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (4.5 + v * 5.8) + 750, 950, 9500), 0.52);
-    toneLP.frequency.setValueAtTime(clamp(safeF * (5.2 + v * 6.5) + 900, 1100, 11000), t);
+    bodyEQ.gain.value = 1.9;
+    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (4.1 + v * 5.0) + 700, 900, 8800), 0.5);
+    toneLP.frequency.setValueAtTime(clamp(safeF * (4.8 + v * 5.6) + 820, 1050, 9800), t);
     toneLP.frequency.exponentialRampToValueAtTime(
-      clamp(safeF * 2.4 + 420, 480, 3400),
-      Math.min(stop - 0.02, t + lerpScalar(1.3, 0.48, registerNorm))
+      clamp(safeF * 2.2 + 400, 460, 3200),
+      Math.min(stop - 0.02, t + lerpScalar(1.35, 0.5, registerNorm))
     );
 
     const pianoWave = getWarmWave(ctx, 'piano', safeF);
@@ -519,11 +526,11 @@ export const PATCHES: Record<string, PatchFn> = {
 
     // Subtle wool-felt hammer attack
     const hammer = noiseSrc(ctx, t, 0.022, true);
-    const hbp = biq(ctx, 'bandpass', clamp(460 + safeF * 0.85 + v * 520, 420, 2100), 1.0);
+    const hbp = biq(ctx, 'bandpass', clamp(460 + safeF * 0.85 + v * 520, 420, 1950), 0.95);
     const hg = ctx.createGain();
     hg.gain.setValueAtTime(0.0001, t);
-    hg.gain.linearRampToValueAtTime(v * 0.055, t + 0.003);
-    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.015);
+    hg.gain.linearRampToValueAtTime(v * 0.036, t + 0.004);
+    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.016);
     hg.gain.linearRampToValueAtTime(0, t + 0.02);
     hammer.connect(hbp);
     hbp.connect(hg);
@@ -537,12 +544,12 @@ export const PATCHES: Record<string, PatchFn> = {
   epiano(ctx, dst, f, t, dur, v) {
     // Vintage Suitcase 73 Rhodes: silky dual-detuned tines, gentle suitcase tremolo, warm low-mid body
     const g = ctx.createGain();
-    const stop = adsr(g, t, Math.max(dur, 0.16), 0.01, 1.05, 0.28, 0.36, v * 0.36);
+    const stop = adsr(g, t, Math.max(dur, 0.16), 0.014, 1.05, 0.28, 0.38, v * 0.36);
 
     const c = makeOsc(ctx, 'sine', f, t, stop);
     const m = makeOsc(ctx, 'sine', f, t, stop);
     const mg = ctx.createGain();
-    mg.gain.setValueAtTime(f * 0.4 * (0.38 + v * 0.38), t);
+    mg.gain.setValueAtTime(f * 0.36 * (0.38 + v * 0.35), t);
     mg.gain.exponentialRampToValueAtTime(f * 0.055, t + 0.48);
     m.connect(mg);
     mg.connect(c.frequency);
@@ -555,7 +562,7 @@ export const PATCHES: Record<string, PatchFn> = {
     const bodyG = gainNode(ctx, 0.16);
     bodyOsc.connect(bodyG);
 
-    const lp = biq(ctx, 'lowpass', 1550 + v * 1450, 0.52);
+    const lp = biq(ctx, 'lowpass', 1450 + v * 1250, 0.5);
     c.connect(lp);
     warmG.connect(lp);
     bodyG.connect(lp);
@@ -633,11 +640,11 @@ export const PATCHES: Record<string, PatchFn> = {
   pluck(ctx, dst, f, t, dur, v) {
     const saw = getWarmWave(ctx, 'warmSaw', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, Math.max(dur, 0.12), 0.006, 0.22, 0.22, 0.11, v * 0.36);
-    const lp = biq(ctx, 'lowpass', 2100, 1.0);
-    lp.frequency.setValueAtTime(clamp(f * 6.2 + 800, 1000, 4400), t);
-    lp.frequency.setTargetAtTime(Math.max(f * 1.65, 320), t, 0.14);
-    [-4.5, 4.5].forEach((d) => {
+    const stop = adsr(g, t, Math.max(dur, 0.12), 0.009, 0.22, 0.22, 0.13, v * 0.35);
+    const lp = biq(ctx, 'lowpass', 2000, 0.78);
+    lp.frequency.setValueAtTime(clamp(f * 5.8 + 750, 950, 4100), t);
+    lp.frequency.setTargetAtTime(Math.max(f * 1.6, 300), t, 0.15);
+    [-4, 4].forEach((d) => {
       makeOsc(ctx, saw, f, t, stop, d).connect(gainNode(ctx, 0.34)).connect(lp);
     });
     lp.connect(g);
@@ -1046,9 +1053,9 @@ export const PATCHES: Record<string, PatchFn> = {
   supersaw(ctx, dst, f, t, dur, v) {
     const saw = getWarmWave(ctx, 'warmSaw', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.02, 0.14, 0.84, 0.24, v * 0.22);
-    const lp = biq(ctx, 'lowpass', 3600, 0.55);
-    [-10, 0, 10].forEach((d) => {
+    const stop = adsr(g, t, dur, 0.028, 0.16, 0.84, 0.26, v * 0.22);
+    const lp = biq(ctx, 'lowpass', 2900, 0.52);
+    [-7, 0, 7].forEach((d) => {
       makeOsc(ctx, saw, f, t, stop, d).connect(gainNode(ctx, 0.26)).connect(lp);
     });
     lp.connect(g);
@@ -1425,19 +1432,25 @@ export const PATCHES: Record<string, PatchFn> = {
   sawlead(ctx, dst, f, t, dur, v, op = {}) {
     const saw = getWarmWave(ctx, 'warmSaw', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.015, 0.09, 0.75, 0.16, v * 0.34);
-    const lp = biq(ctx, 'lowpass', clamp(f * 4.5 + 1000, 1200, 4400), 1.0);
-    const os = [-5.5, 5.5].map((d) => {
+    const stop = adsr(g, t, dur, 0.022, 0.1, 0.78, 0.18, v * 0.34);
+    const lp = biq(ctx, 'lowpass', clamp(f * 4.0 + 900, 1100, 3900), 0.72);
+    const os = [-4.5, 4.5].map((d) => {
       const o = ctx.createOscillator();
       o.setPeriodicWave(saw);
-      slideTo(o, f, op.from, t, 0.055);
+      slideTo(o, f, op.from, t, 0.075);
       o.detune.setValueAtTime(d, t);
       o.start(t);
       o.stop(stop);
-      o.connect(gainNode(ctx, 0.4)).connect(lp);
+      o.connect(gainNode(ctx, 0.36)).connect(lp);
       return o;
     });
-    vibrato(ctx, os, t, stop, 5.4, 8, 0.24);
+    const bodySine = ctx.createOscillator();
+    bodySine.type = 'sine';
+    slideTo(bodySine, f, op.from, t, 0.075);
+    bodySine.start(t);
+    bodySine.stop(stop);
+    bodySine.connect(gainNode(ctx, 0.24)).connect(lp);
+    vibrato(ctx, [...os, bodySine], t, stop, 5.2, 7.5, 0.24);
     lp.connect(g);
     g.connect(dst);
   },
@@ -1615,49 +1628,59 @@ export const PATCHES: Record<string, PatchFn> = {
 
   // Indian classical & folk instruments (authentic bridge jawari, gourd formants, meend glide)
   sitar(ctx, dst, f, t, dur, v, o = {}) {
-    // Classic Kharaj-Pancham Sitar: curved bone jawari bridge shimmer + pumpkin tumba resonance + taraf glow
-    const gt = clamp(dur * 0.45, 0.075, 0.2);
-    const len = clamp(dur + 0.7, 1.15, 2.9);
+    // Classic Kharaj-Pancham Sitar: curved stag-horn jawari bridge shimmer + pumpkin tumba formants + shimmering taraf wires
+    const gt = clamp(dur * 0.44, 0.068, 0.19);
+    const len = clamp(dur + 0.95, 1.35, 3.2);
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.38, t + 0.005);
-    g.gain.exponentialRampToValueAtTime(v * 0.15, t + 0.32);
+    g.gain.linearRampToValueAtTime(v * 0.62, t + 0.0045);
+    g.gain.exponentialRampToValueAtTime(v * 0.28, t + 0.36);
     g.gain.exponentialRampToValueAtTime(0.00015, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.05);
     const stop = t + len + 0.08;
 
     const mix = ctx.createGain();
-    const lp = biq(ctx, 'lowpass', clamp(f * 6 + 900, 1500, 4800), 1.4);
-    lp.frequency.setValueAtTime(clamp(f * 3.2, 480, 2200), t);
-    lp.frequency.exponentialRampToValueAtTime(clamp(f * 8.2, 1800, 5200), t + 0.16);
-    lp.frequency.setTargetAtTime(clamp(f * 4.2, 950, 3200), t + 0.22, 0.46);
+    const lp = biq(ctx, 'lowpass', clamp(f * 6.4 + 900, 1550, 5200), 1.45);
+    lp.frequency.setValueAtTime(clamp(f * 3.1, 460, 2100), t);
+    lp.frequency.exponentialRampToValueAtTime(clamp(f * 8.8, 1950, 5600), t + 0.14);
+    lp.frequency.setTargetAtTime(clamp(f * 4.4, 980, 3300), t + 0.24, 0.48);
 
     const o1 = makeOsc(ctx, getWarmWave(ctx, 'jawari', f), f, t, stop);
     slideTo(o1, f, o.from, t, gt);
-    const o2 = makeOsc(ctx, getWarmWave(ctx, 'veena', f), f, t, stop, 4.8);
+    const o2 = makeOsc(ctx, getWarmWave(ctx, 'veena', f), f, t, stop, 3.4);
     slideTo(o2, f, o.from, t, gt);
 
-    o1.connect(gainNode(ctx, 0.46)).connect(mix);
-    o2.connect(gainNode(ctx, 0.40)).connect(mix);
+    o1.connect(gainNode(ctx, 0.48)).connect(mix);
+    o2.connect(gainNode(ctx, 0.38)).connect(mix);
 
-    // Sympathetic Taraf wire octave glow
-    if (f * 2 < 5200) {
-      const sym = makeOsc(ctx, 'sine', f * 2, t, stop, 1.5);
+    // Sympathetic Taraf wire chorus (octave + twelfth + fifth shimmer blooming behind the mizrab pluck)
+    const tarafRatios: [number, number, number][] = [
+      [1.5, 0.042, 0.065],
+      [2.0, 0.078, 0.085],
+      [3.0, 0.036, 0.11],
+    ];
+    tarafRatios.forEach(([r, amp, delayA], idx) => {
+      const tf = f * r;
+      if (tf >= 6200) return;
+      const sym = makeOsc(ctx, 'sine', tf, t, stop, idx % 2 === 0 ? 1.4 : -1.2);
       const sg = ctx.createGain();
       sg.gain.setValueAtTime(0.0001, t);
-      sg.gain.linearRampToValueAtTime(v * 0.055, t + 0.09);
-      sg.gain.exponentialRampToValueAtTime(0.0001, stop - 0.04);
+      sg.gain.linearRampToValueAtTime(v * amp, t + delayA);
+      sg.gain.exponentialRampToValueAtTime(0.0001, stop - 0.05);
       sym.connect(sg).connect(mix);
-    }
+    });
 
+    // Tuned pumpkin tumba gourd + teakwood tabli neck formants + direct string body
+    mix.connect(gainNode(ctx, 0.34)).connect(lp);
     formantBank(ctx, mix, lp, [
-      [340, 1.8, 0.36],
-      [880, 2.0, 0.42],
-      [2150, 1.8, 0.28],
+      [285, 1.9, 0.44],
+      [790, 2.1, 0.52],
+      [1920, 1.85, 0.38],
     ]);
     lp.connect(g);
     g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.085, 2250);
+    // Crisp wire mizrab plectrum transient
+    pluckClick(ctx, dst, t, v * 0.13, clamp(f * 4.2 + 900, 1800, 3200));
   },
 
   sarod(ctx, dst, f, t, dur, v, o = {}) {
@@ -1665,7 +1688,7 @@ export const PATCHES: Record<string, PatchFn> = {
     const gt = clamp(dur * 0.48, 0.08, 0.22);
     const len = clamp(dur * 0.9 + 0.45, 0.85, 2.3);
     const g = ctx.createGain();
-    const stop = adsr(g, t, len * 0.5, 0.006, 0.24, 0.32, len * 0.45, v * 0.4);
+    const stop = adsr(g, t, len * 0.5, 0.006, 0.24, 0.36, len * 0.45, v * 0.6);
 
     const mix = ctx.createGain();
     const lp = biq(ctx, 'lowpass', clamp(f * 5.2 + 500, 1100, 3800), 1.2);
@@ -1677,14 +1700,15 @@ export const PATCHES: Record<string, PatchFn> = {
     slideTo(o2, f, o.from, t, gt);
     o1.connect(gainNode(ctx, 0.48)).connect(mix);
     o2.connect(gainNode(ctx, 0.44)).connect(mix);
+    mix.connect(gainNode(ctx, 0.32)).connect(lp);
     formantBank(ctx, mix, lp, [
-      [165, 2.0, 0.40],
-      [440, 2.0, 0.38],
-      [1100, 1.6, 0.22],
+      [165, 2.0, 0.46],
+      [440, 2.0, 0.44],
+      [1100, 1.6, 0.28],
     ]);
     lp.connect(g);
     g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.1, 1380);
+    pluckClick(ctx, dst, t, v * 0.13, 1380);
   },
 
   veena(ctx, dst, f, t, dur, v, o = {}) {
@@ -1693,7 +1717,7 @@ export const PATCHES: Record<string, PatchFn> = {
     const gt = clamp(dur * 0.48, 0.08, 0.22);
     const len = clamp(dur + 0.95, 1.35, 2.9);
     const g = ctx.createGain();
-    const stop = adsr(g, t, len * 0.55, 0.006, 0.32, 0.44, len * 0.4, v * 0.4);
+    const stop = adsr(g, t, len * 0.55, 0.006, 0.32, 0.48, len * 0.4, v * 0.6);
     const mix = ctx.createGain();
     const lp = biq(ctx, 'lowpass', 2650, 0.8);
     const os = [0, 3.5].map((d) => {
@@ -1703,14 +1727,15 @@ export const PATCHES: Record<string, PatchFn> = {
       return x;
     });
     if (dur > 0.4) vibrato(ctx, os, t, stop, 5.2, 8.5, 0.28);
+    mix.connect(gainNode(ctx, 0.32)).connect(lp);
     formantBank(ctx, mix, lp, [
-      [150, 2.0, 0.36],
-      [380, 2.0, 0.42],
-      [1020, 1.7, 0.26],
+      [150, 2.0, 0.42],
+      [380, 2.0, 0.48],
+      [1020, 1.7, 0.32],
     ]);
     lp.connect(g);
     g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.065, 1900);
+    pluckClick(ctx, dst, t, v * 0.09, 1900);
   },
 
   rudraveena(ctx, dst, f, t, dur, v, o = {}) {
@@ -1740,12 +1765,12 @@ export const PATCHES: Record<string, PatchFn> = {
     });
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.44, t + 0.004);
+    g.gain.linearRampToValueAtTime(v * 0.58, t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.04);
     lp.connect(g);
     g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.095, 2950);
+    pluckClick(ctx, dst, t, v * 0.12, 2950);
   },
 
   swarmandal(ctx, dst, f, t, dur, v) {
@@ -1753,11 +1778,11 @@ export const PATCHES: Record<string, PatchFn> = {
     const stop = t + len + 0.08;
     const lp = biq(ctx, 'lowpass', 3800, 0.6);
     [-4, 0, 5].forEach((d) => {
-      makeOsc(ctx, 'triangle', f, t, stop, d).connect(gainNode(ctx, 0.26)).connect(lp);
+      makeOsc(ctx, 'triangle', f, t, stop, d).connect(gainNode(ctx, 0.28)).connect(lp);
     });
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.38, t + 0.007);
+    g.gain.linearRampToValueAtTime(v * 0.52, t + 0.007);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.04);
     lp.connect(g);
@@ -1765,19 +1790,31 @@ export const PATCHES: Record<string, PatchFn> = {
   },
 
   tanpura(ctx, dst, f, t, dur, v) {
-    // Classic Miraj Tanpura with cotton thread Jiva / Jawari harmonic swell (capped decay to avoid drone stacking)
-    const len = clamp(dur + 0.55, 0.95, 2.0);
+    // Classic Miraj Tanpura: soft finger-pad release + blooming cotton-thread Jiva/Jawari harmonic shimmer
+    const len = clamp(dur + 1.35, 2.2, 4.1);
     const stop = t + len + 0.08;
     const jawari = getWarmWave(ctx, 'jawari', f);
-    const lp = biq(ctx, 'lowpass', 1750, 1.1);
-    lp.frequency.setValueAtTime(f * 1.4, t);
-    lp.frequency.exponentialRampToValueAtTime(clamp(f * 7.2, 950, 3400), t + 0.55);
-    lp.frequency.setTargetAtTime(clamp(f * 3.4, 620, 1900), t + 0.8, 0.8);
-    makeOsc(ctx, jawari, f, t, stop, -1.8).connect(gainNode(ctx, 0.28)).connect(lp);
-    makeOsc(ctx, 'sine', f, t, stop, 1.5).connect(gainNode(ctx, 0.30)).connect(lp);
+    const lp = biq(ctx, 'lowpass', 1950, 1.35);
+    lp.frequency.setValueAtTime(clamp(f * 1.45, 160, 900), t);
+    lp.frequency.exponentialRampToValueAtTime(clamp(f * 8.4, 1150, 3100), t + 0.72);
+    lp.frequency.setTargetAtTime(clamp(f * 3.8, 640, 1950), t + 1.1, 0.95);
+
+    makeOsc(ctx, jawari, f, t, stop, -1.2).connect(gainNode(ctx, 0.36)).connect(lp);
+    makeOsc(ctx, 'sine', f, t, stop, 1.1).connect(gainNode(ctx, 0.38)).connect(lp);
+    // Warm resonant octave/5th overtone bloom from parabolic bridge
+    if (f * 3 < 5200) {
+      const jiva = makeOsc(ctx, 'sine', f * 3, t, stop, 0.8);
+      const jg = ctx.createGain();
+      jg.gain.setValueAtTime(0.0001, t);
+      jg.gain.linearRampToValueAtTime(v * 0.08, t + 0.42);
+      jg.gain.exponentialRampToValueAtTime(0.0001, stop - 0.06);
+      jiva.connect(jg).connect(lp);
+    }
+
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.24, t + 0.028);
+    g.gain.linearRampToValueAtTime(v * 0.44, t + 0.048);
+    g.gain.exponentialRampToValueAtTime(v * 0.24, t + len * 0.42);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.04);
     lp.connect(g);
@@ -1787,7 +1824,7 @@ export const PATCHES: Record<string, PatchFn> = {
   bansuri(ctx, dst, f, t, dur, v, o = {}) {
     // Bamboo Bansuri / Venu Flute: warm mellow bamboo tone, soft chiff onset, singing meend glide
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.065, 0.12, 0.86, 0.2, v * 0.44);
+    const stop = adsr(g, t, dur, 0.065, 0.12, 0.88, 0.2, v * 0.6);
     const startF = o.from ?? f * 0.94;
     const parts = [
       [1, 0.86],
@@ -1807,8 +1844,8 @@ export const PATCHES: Record<string, PatchFn> = {
     const bp = biq(ctx, 'bandpass', clamp(f * 1.95, 580, 2400), 1.5);
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(0.0001, t);
-    ng.gain.linearRampToValueAtTime(v * 0.036, t + 0.05);
-    ng.gain.setTargetAtTime(v * 0.014, t + 0.12, 0.22);
+    ng.gain.linearRampToValueAtTime(v * 0.045, t + 0.05);
+    ng.gain.setTargetAtTime(v * 0.018, t + 0.12, 0.22);
     ng.gain.linearRampToValueAtTime(0, t + dur + 0.12);
     n.connect(bp);
     bp.connect(ng);
@@ -1817,26 +1854,47 @@ export const PATCHES: Record<string, PatchFn> = {
   },
 
   shehnai(ctx, dst, f, t, dur, v, o = {}) {
-    // Auspicious North Indian Shehnai: bright quadruple-reed formants + expressive gamak slide
+    // Auspicious North Indian Shehnai: quadruple-cane reed buzz + conical sheesham bore formants + singing gamak
     const wave = getWarmWave(ctx, 'reed', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.045, 0.1, 0.88, 0.18, v * 0.36);
-    const startF = o.from ?? f * 0.92;
-    const osc = ctx.createOscillator();
-    osc.setPeriodicWave(wave);
-    slideTo(osc, f, startF, t, 0.085);
-    osc.start(t);
-    osc.stop(stop);
+    const stop = adsr(g, t, dur, 0.042, 0.1, 0.88, 0.19, v * 0.56);
+    const startF = o.from ?? f * 0.935;
+
+    const osc1 = ctx.createOscillator();
+    osc1.setPeriodicWave(wave);
+    slideTo(osc1, f, startF, t, 0.075);
+    osc1.start(t);
+    osc1.stop(stop);
+
+    // Subtle second reed phase pair for thick organic quadruple-reed warmth (not synth chorus)
+    const osc2 = ctx.createOscillator();
+    osc2.setPeriodicWave(wave);
+    osc2.detune.setValueAtTime(2.6, t);
+    slideTo(osc2, f, startF, t, 0.075);
+    osc2.start(t);
+    osc2.stop(stop);
 
     const mix = ctx.createGain();
-    osc.connect(mix);
-    const lp = biq(ctx, 'lowpass', 3800, 0.65);
+    osc1.connect(gainNode(ctx, 0.64)).connect(mix);
+    osc2.connect(gainNode(ctx, 0.36)).connect(mix);
+
+    // Subtle reed-tongue breath catch on attack
+    const breath = noiseSrc(ctx, t, 0.06, true);
+    const bbp = biq(ctx, 'bandpass', clamp(f * 2.6, 1050, 2650), 2.1);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.0001, t);
+    bg.gain.linearRampToValueAtTime(v * 0.055, t + 0.014);
+    bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+    breath.connect(bbp).connect(bg).connect(mix);
+
+    const lp = biq(ctx, 'lowpass', 4150, 0.68);
+    mix.connect(gainNode(ctx, 0.34)).connect(lp);
     formantBank(ctx, mix, lp, [
-      [980, 2.8, 0.46],
-      [1880, 2.6, 0.34],
-      [3150, 2.2, 0.14],
+      [1050, 2.9, 0.54],
+      [2050, 2.7, 0.38],
+      [2950, 2.3, 0.2],
     ]);
-    vibrato(ctx, [osc], t, stop, 5.4, 12, 0.22);
+    vibrato(ctx, [osc1, osc2], t, stop, 5.2, 11.5, 0.22);
     lp.connect(g);
     g.connect(dst);
   },
@@ -1919,22 +1977,33 @@ export const PATCHES: Record<string, PatchFn> = {
   },
 
   harmonium(ctx, dst, f, t, dur, v) {
-    // Double Free-Reed Indian Harmonium: twin brass reeds in wooden bellows case
-    const wave = getWarmWave(ctx, 'organ', f);
+    // Double Free-Reed Indian Harmonium: warm brass reeds in teakwood bellows box + soft upper coupler + wood key click
+    const reedWave = getWarmWave(ctx, 'freeReed', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.032, 0.08, 0.88, 0.16, v * 0.34);
+    const stop = adsr(g, t, dur, 0.036, 0.09, 0.88, 0.17, v * 0.54);
     const mix = ctx.createGain();
-    const lp = biq(ctx, 'lowpass', 2900, 0.55);
-    [-4.8, 4.8].forEach((d) => {
-      makeOsc(ctx, wave, f, t, stop, d).connect(gainNode(ctx, 0.44)).connect(mix);
+    const lp = biq(ctx, 'lowpass', 2850, 0.58);
+
+    // Paired brass reeds (subtle authentic ~2.8c free-reed beating, zero glassy synth chorus)
+    [-2.8, 2.8].forEach((d) => {
+      makeOsc(ctx, reedWave, f, t, stop, d).connect(gainNode(ctx, 0.44)).connect(mix);
     });
+    // Classic bass/treble Harmonium double-reed octave coupler shimmer
+    if (f * 2 < 4600) {
+      makeOsc(ctx, reedWave, f * 2, t, stop, 1.4).connect(gainNode(ctx, 0.18)).connect(mix);
+    }
+
+    // Rosewood bellows case warm formants + direct free-reed body
+    mix.connect(gainNode(ctx, 0.34)).connect(lp);
     formantBank(ctx, mix, lp, [
-      [390, 1.8, 0.42],
-      [920, 2.0, 0.38],
-      [1880, 1.8, 0.18],
+      [345, 1.85, 0.48],
+      [840, 2.1, 0.42],
+      [1680, 1.9, 0.24],
     ]);
     lp.connect(g);
     g.connect(dst);
+    // Subtle wooden pallet key-thump on note onset
+    pluckClick(ctx, dst, t, v * 0.055, 680);
   },
 
   accordion(ctx, dst, f, t, dur, v) {
@@ -2078,7 +2147,7 @@ export const PATCHES: Record<string, PatchFn> = {
 
   // === Melodic & Pitched Indian Avanaddha & Ghana Instruments ===
   tabla(ctx, dst, f, t, dur, v) {
-    // Dayan/Bayan pitched Syahi harmonic membrane + crisp rim Na transient
+    // Dayan/Bayan pitched Syahi harmonic membrane: syahi emphasizes bell-like 2f & 3f harmonic ring
     const len = clamp(dur * 0.65 + 0.38, 0.38, 1.15);
     const stop = t + len + 0.05;
     const g = ctx.createGain();
@@ -2089,12 +2158,12 @@ export const PATCHES: Record<string, PatchFn> = {
     g.gain.linearRampToValueAtTime(0, t + len + 0.03);
 
     const o1 = makeOsc(ctx, 'sine', f, t, stop);
-    o1.frequency.setValueAtTime(f * 1.18, t);
-    o1.frequency.exponentialRampToValueAtTime(Math.max(40, f), t + 0.055);
-    o1.connect(gainNode(ctx, 0.72)).connect(g);
+    o1.frequency.setValueAtTime(f * 1.14, t);
+    o1.frequency.exponentialRampToValueAtTime(Math.max(40, f), t + 0.048);
+    o1.connect(gainNode(ctx, 0.52)).connect(g);
     // Syahi natural 2nd & 2.98th circular-drum harmonic ring
-    makeOsc(ctx, 'sine', f * 2.0, t, stop).connect(gainNode(ctx, 0.34)).connect(g);
-    if (f * 2.98 < 7500) makeOsc(ctx, 'sine', f * 2.98, t, t + len * 0.55).connect(gainNode(ctx, 0.14)).connect(g);
+    makeOsc(ctx, 'sine', f * 2.0, t, stop).connect(gainNode(ctx, 0.48)).connect(g);
+    if (f * 2.98 < 7500) makeOsc(ctx, 'sine', f * 2.98, t, t + len * 0.62).connect(gainNode(ctx, 0.22)).connect(g);
     g.connect(dst);
     pluckClick(ctx, dst, t, v * 0.14, clamp(f * 3.4, 900, 3400));
   },
@@ -2109,11 +2178,11 @@ export const PATCHES: Record<string, PatchFn> = {
     g.gain.exponentialRampToValueAtTime(0.00015, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.03);
 
-    const o = makeOsc(ctx, 'triangle', f, t, stop);
+    const o = makeOsc(ctx, 'sine', f, t, stop);
     o.frequency.setValueAtTime(f * 1.26, t);
     o.frequency.exponentialRampToValueAtTime(Math.max(42, f), t + 0.048);
     o.connect(gainNode(ctx, 0.64)).connect(g);
-    makeOsc(ctx, 'sine', f * 2.04, t, stop).connect(gainNode(ctx, 0.32)).connect(g);
+    makeOsc(ctx, 'sine', f * 2.04, t, stop).connect(gainNode(ctx, 0.34)).connect(g);
     g.connect(dst);
     pluckClick(ctx, dst, t, v * 0.12, 2200);
   },
@@ -2151,13 +2220,13 @@ export const PATCHES: Record<string, PatchFn> = {
     o.frequency.setValueAtTime(f * 1.38, t);
     o.frequency.exponentialRampToValueAtTime(Math.max(48, f), t + 0.05);
     o.connect(gainNode(ctx, 0.68)).connect(g);
-    makeOsc(ctx, 'triangle', f * 1.5, t, t + len * 0.55).connect(gainNode(ctx, 0.25)).connect(g);
+    makeOsc(ctx, 'sine', f * 1.58, t, t + len * 0.55).connect(gainNode(ctx, 0.26)).connect(g);
     g.connect(dst);
     pluckClick(ctx, dst, t, v * 0.13, 2100);
   },
 
   dhol(ctx, dst, f, t, dur, v) {
-    // Booming folk/Bhangra Dhol: heavy bass daga head + crisp tilli stick snap
+    // Booming folk/Bhangra Dhol: heavy bass dagga head + modal tilli stick snap
     const len = clamp(dur * 0.7 + 0.45, 0.45, 1.3);
     const stop = t + len + 0.05;
     const g = ctx.createGain();
@@ -2170,13 +2239,13 @@ export const PATCHES: Record<string, PatchFn> = {
     o.frequency.setValueAtTime(f * 1.25, t);
     o.frequency.exponentialRampToValueAtTime(Math.max(35, f * 0.65), t + 0.09);
     o.connect(gainNode(ctx, 0.8)).connect(g);
-    makeOsc(ctx, 'triangle', f * 1.92, t, t + 0.18).connect(gainNode(ctx, 0.24)).connect(g);
+    makeOsc(ctx, 'sine', f * 1.58, t, t + 0.2).connect(gainNode(ctx, 0.28)).connect(g);
     g.connect(dst);
-    pluckClick(ctx, dst, t, v * 0.15, 1850);
+    pluckClick(ctx, dst, t, v * 0.15, 2250);
   },
 
   damru(ctx, dst, f, t, _dur, v) {
-    // Hourglass Shiva Damru: authentic rapid twin-pellet double strike with tension pitch bend
+    // Hourglass Shiva Damru: authentic rapid twin-pellet double strike with modal goatskin overtones
     [0, 0.068].forEach((off, idx) => {
       const ts = t + off;
       const len = idx === 0 ? 0.24 : 0.34;
@@ -2192,9 +2261,9 @@ export const PATCHES: Record<string, PatchFn> = {
       o.frequency.setValueAtTime(base * 1.48, ts);
       o.frequency.exponentialRampToValueAtTime(Math.max(55, base * 0.92), ts + 0.085);
       o.connect(gainNode(ctx, 0.72)).connect(g);
-      makeOsc(ctx, 'triangle', base * 2.15, ts, ts + 0.14).connect(gainNode(ctx, 0.24)).connect(g);
+      makeOsc(ctx, 'sine', base * 1.59, ts, ts + 0.16).connect(gainNode(ctx, 0.26)).connect(g);
       g.connect(dst);
-      pluckClick(ctx, dst, ts, v * 0.11, 2400);
+      pluckClick(ctx, dst, ts, v * 0.11, 2500);
     });
   },
 
@@ -2784,6 +2853,396 @@ export const PATCHES: Record<string, PatchFn> = {
     bp.connect(g);
     g.connect(dst);
   },
+
+  fmkeys(ctx, dst, f, t, dur, v) {
+    // Classic DX7 FM Glass Electric Piano: crystalline bell-like FM ratios + silky electric piano bloom
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.18), 0.008, 0.9, 0.32, 0.36, v * 0.34);
+    const car = makeOsc(ctx, 'sine', f, t, stop);
+    const mod = makeOsc(ctx, 'sine', f * 1, t, stop);
+    const modG = ctx.createGain();
+    modG.gain.setValueAtTime(f * (1.2 + v * 1.1), t);
+    modG.gain.exponentialRampToValueAtTime(f * 0.14, t + 0.45);
+    mod.connect(modG).connect(car.frequency);
+
+    const tine = makeOsc(ctx, 'sine', f * 14, t, t + 0.16);
+    const tineG = ctx.createGain();
+    tineG.gain.setValueAtTime(0.0001, t);
+    tineG.gain.linearRampToValueAtTime(v * 0.055, t + 0.004);
+    tineG.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    tineG.gain.linearRampToValueAtTime(0, t + 0.14);
+
+    const chorus = makeOsc(ctx, 'sine', f, t, stop, 3.6);
+    const lp = biq(ctx, 'lowpass', clamp(f * 6.5 + 1600, 1800, 7600), 0.5);
+    car.connect(gainNode(ctx, 0.58)).connect(lp);
+    chorus.connect(gainNode(ctx, 0.34)).connect(lp);
+    tine.connect(tineG).connect(lp);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  feltpiano(ctx, dst, f, t, dur, v) {
+    // Warm Intimate Felt Lo-Fi Upright Piano: muffled hammer wool + tender wooden resonance
+    const safeF = clamp(f, 32, 3200);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.2), 0.018, 0.85, 0.26, 0.34, v * 0.42);
+    const lp = biq(ctx, 'lowpass', clamp(safeF * 2.8 + 420, 420, 2200), 0.52);
+    const wave = getWarmWave(ctx, 'piano', safeF);
+    makeOsc(ctx, wave, safeF, t, stop, -1.4).connect(gainNode(ctx, 0.42)).connect(lp);
+    makeOsc(ctx, 'triangle', safeF, t, stop, 1.4).connect(gainNode(ctx, 0.36)).connect(lp);
+    const thump = noiseSrc(ctx, t, 0.032, true);
+    const tlp = biq(ctx, 'lowpass', 380, 0.7);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, t);
+    tg.gain.linearRampToValueAtTime(v * 0.05, t + 0.006);
+    tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.025);
+    thump.connect(tlp).connect(tg).connect(g);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  fmbass(ctx, dst, f, t, dur, v) {
+    // Solid Punchy FM House / Pop Bass
+    const pitch = clamp(f, 28, 320);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.16), 0.006, 0.22, 0.45, 0.09, v * 0.56);
+    const car = makeOsc(ctx, 'sine', pitch, t, stop);
+    const mod = makeOsc(ctx, 'sine', pitch * 2, t, stop);
+    const mg = ctx.createGain();
+    mg.gain.setValueAtTime(pitch * 2.4, t);
+    mg.gain.exponentialRampToValueAtTime(pitch * 0.35, t + 0.16);
+    mod.connect(mg).connect(car.frequency);
+    const lp = biq(ctx, 'lowpass', clamp(pitch * 5.2, 280, 1400), 0.8);
+    car.connect(lp).connect(g);
+    g.connect(dst);
+  },
+
+  slapbass(ctx, dst, f, t, dur, v) {
+    // Funk Slap & Thumb Electric Bass: tight percussive snap + scooped low-mid pluck
+    const pitch = clamp(f * 0.5, 30, 380);
+    const len = clamp(dur * 0.9 + 0.22, 0.22, 1.1);
+    const stop = t + len + 0.05;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.58, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(v * 0.24, t + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.03);
+    const wave = getWarmWave(ctx, 'steel', pitch);
+    const lp = biq(ctx, 'lowpass', 2600, 1.35);
+    lp.frequency.setValueAtTime(clamp(pitch * 9, 800, 3400), t);
+    lp.frequency.exponentialRampToValueAtTime(clamp(pitch * 2.4, 240, 820), t + 0.16);
+    makeOsc(ctx, wave, pitch, t, stop).connect(gainNode(ctx, 0.72)).connect(lp);
+    makeOsc(ctx, 'sine', pitch, t, stop).connect(gainNode(ctx, 0.38)).connect(g);
+    lp.connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.14, 2400);
+  },
+
+  moogbass(ctx, dst, f, t, dur, v, o = {}) {
+    // Fat Analog Ladder Synth Bass (Moog style)
+    const pitch = clamp(f, 28, 340);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.009, 0.18, 0.74, 0.12, v * 0.48);
+    const saw = getWarmWave(ctx, 'warmSaw', pitch);
+    const lp = biq(ctx, 'lowpass', 920, 1.65);
+    lp.frequency.setValueAtTime(clamp(pitch * 6.4, 380, 1800), t);
+    lp.frequency.exponentialRampToValueAtTime(clamp(pitch * 2.2, 160, 620), t + 0.22);
+    const o1 = makeOsc(ctx, saw, pitch, t, stop, -4);
+    const o2 = makeOsc(ctx, saw, pitch, t, stop, 4);
+    const sub = makeOsc(ctx, 'sine', pitch, t, stop);
+    slideTo(o1, pitch, o.from, t, 0.06);
+    slideTo(o2, pitch, o.from, t, 0.06);
+    slideTo(sub, pitch, o.from, t, 0.06);
+    o1.connect(gainNode(ctx, 0.36)).connect(lp);
+    o2.connect(gainNode(ctx, 0.36)).connect(lp);
+    sub.connect(gainNode(ctx, 0.45)).connect(g);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  logdrum(ctx, dst, f, t, dur, v) {
+    // Amapiano Hollow Log Drum: iconic woody pitch-envelope thump + warm sine resonance
+    const pitch = clamp(f, 45, 420);
+    const len = clamp(dur * 0.85 + 0.26, 0.24, 0.95);
+    const stop = t + len + 0.05;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.68, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(v * 0.24, t + 0.11);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.03);
+
+    const o1 = ctx.createOscillator();
+    o1.type = 'sine';
+    o1.frequency.setValueAtTime(pitch * 2.45, t);
+    o1.frequency.exponentialRampToValueAtTime(pitch, t + 0.038);
+    o1.start(t);
+    o1.stop(stop);
+
+    const o2 = makeOsc(ctx, 'triangle', pitch * 1.5, t, t + len * 0.45 + 0.06);
+    const lp = biq(ctx, 'lowpass', clamp(pitch * 3.6, 260, 1100), 0.9);
+    o1.connect(gainNode(ctx, 0.78)).connect(g);
+    o2.connect(gainNode(ctx, 0.26)).connect(lp).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.085, 620);
+  },
+
+  brasshit(ctx, dst, f, t, dur, v) {
+    // Punchy Pop / Funk Studio Horn Section Stabs
+    const wave = getWarmWave(ctx, 'brass', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.022, 0.14, 0.76, 0.16, v * 0.34);
+    const lp = biq(ctx, 'lowpass', 3600, 0.7);
+    lp.frequency.setValueAtTime(820, t);
+    lp.frequency.exponentialRampToValueAtTime(clamp(f * 6.5, 1600, 4200), t + 0.04);
+    [-6, 0, 6].forEach((d) => {
+      makeOsc(ctx, wave, f, t, stop, d).connect(gainNode(ctx, 0.3)).connect(lp);
+    });
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  plucksaw(ctx, dst, f, t, dur, v) {
+    // Tropical House / Modern Dancehall Pop Marimba-Saw Pluck
+    const wave = getWarmWave(ctx, 'warmSaw', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.16), 0.007, 0.2, 0.18, 0.15, v * 0.36);
+    const lp = biq(ctx, 'lowpass', 2600, 0.9);
+    lp.frequency.setValueAtTime(clamp(f * 6.8 + 850, 1200, 5200), t);
+    lp.frequency.exponentialRampToValueAtTime(Math.max(f * 1.4, 340), t + 0.22);
+    [-5, 5].forEach((d) => {
+      makeOsc(ctx, wave, f, t, stop, d).connect(gainNode(ctx, 0.34)).connect(lp);
+    });
+    makeOsc(ctx, 'sine', f * 2, t, t + 0.16).connect(gainNode(ctx, 0.14)).connect(lp);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  steelpan(ctx, dst, f, t, dur, v) {
+    // Sunlit Caribbean Steelpan (Tropical Steel Drum): bright harmonic bell dome + soft rubber mallet
+    const len = clamp(dur * 0.95 + 0.55, 0.55, 1.7);
+    const stop = t + len + 0.05;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.44, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.03);
+
+    makeOsc(ctx, 'sine', f, t, stop).connect(gainNode(ctx, 0.64)).connect(g);
+    if (f * 2 < 8500) makeOsc(ctx, 'sine', f * 2, t, stop, 2.5).connect(gainNode(ctx, 0.36)).connect(g);
+    if (f * 3 < 9500) makeOsc(ctx, 'sine', f * 3, t, t + len * 0.55).connect(gainNode(ctx, 0.14)).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.055, 1400);
+  },
+
+  voxchop(ctx, dst, f, t, dur, v, o = {}) {
+    // Modern EDM / Punjabi Pop Pitched Vocal Chop Hook: snappy formant vowel + octave glide
+    const saw = getWarmWave(ctx, 'warmSaw', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.016, 0.12, 0.8, 0.16, v * 0.36);
+    const mix = ctx.createGain();
+    const o1 = makeOsc(ctx, saw, f, t, stop, -4);
+    const o2 = makeOsc(ctx, saw, f, t, stop, 4);
+    slideTo(o1, f, o.from ?? f * 0.92, t, 0.045);
+    slideTo(o2, f, o.from ?? f * 0.92, t, 0.045);
+    o1.connect(gainNode(ctx, 0.45)).connect(mix);
+    o2.connect(gainNode(ctx, 0.45)).connect(mix);
+    vibrato(ctx, [o1, o2], t, stop, 5.4, 8, 0.14);
+    const lp = biq(ctx, 'lowpass', 3600, 0.6);
+    formantBank(ctx, mix, lp, [
+      [620, 2.6, 0.48],
+      [1350, 2.8, 0.42],
+      [2550, 2.4, 0.22],
+    ]);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  whistlelead(ctx, dst, f, t, dur, v, o = {}) {
+    // West-Coast G-Funk & Modern Urban Pop Glide Whistle Lead
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.025, 0.08, 0.88, 0.18, v * 0.32);
+    const o1 = makeOsc(ctx, 'sine', f, t, stop);
+    const o2 = makeOsc(ctx, 'triangle', f, t, stop, 2);
+    slideTo(o1, f, o.from ?? f * 0.88, t, 0.09);
+    slideTo(o2, f, o.from ?? f * 0.88, t, 0.09);
+    vibrato(ctx, [o1, o2], t, stop, 5.6, 12, 0.18);
+    const lp = biq(ctx, 'lowpass', 4200, 0.55);
+    o1.connect(gainNode(ctx, 0.72)).connect(lp);
+    o2.connect(gainNode(ctx, 0.24)).connect(lp);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  distguitar(ctx, dst, f, t, dur, v, o = {}) {
+    // Overdriven Rock / Pop Tube-Amp Electric Guitar: warm asymmetrical drive + cab rolloff
+    const wave = getWarmWave(ctx, 'warmSaw', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.01, 0.18, 0.78, 0.2, v * 0.34);
+    const preLP = biq(ctx, 'lowpass', 2400, 0.7);
+    const midBoost = biq(ctx, 'peaking', 1350, 1.2);
+    midBoost.gain.value = 5.0;
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(257);
+    for (let i = 0; i < 257; i++) {
+      const x = (i * 2) / 256 - 1;
+      curve[i] = Math.tanh(x * 3.2);
+    }
+    shaper.curve = curve;
+    const cabLP = biq(ctx, 'lowpass', 3200, 0.7);
+
+    const o1 = makeOsc(ctx, wave, f, t, stop, -2.5);
+    const o2 = makeOsc(ctx, wave, f, t, stop, 2.5);
+    slideTo(o1, f, o.from, t, 0.055);
+    slideTo(o2, f, o.from, t, 0.055);
+    vibrato(ctx, [o1, o2], t, stop, 5.2, 9, 0.25);
+    o1.connect(gainNode(ctx, 0.45)).connect(midBoost);
+    o2.connect(gainNode(ctx, 0.45)).connect(midBoost);
+    midBoost.connect(preLP).connect(shaper).connect(cabLP).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.075, 2200);
+  },
+
+  mutedguitar(ctx, dst, f, t, dur, v) {
+    // Crisp Palm-Muted Funk / Disco / Pop Rhythm Guitar
+    const len = clamp(dur * 0.45 + 0.14, 0.14, 0.48);
+    const stop = t + len + 0.04;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.44, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.02);
+
+    const bp = biq(ctx, 'bandpass', clamp(f * 2.5 + 480, 700, 2600), 1.4);
+    const lp = biq(ctx, 'lowpass', 3600, 0.6);
+    makeOsc(ctx, getWarmWave(ctx, 'steel', f), f, t, stop).connect(gainNode(ctx, 0.65)).connect(bp);
+    makeOsc(ctx, 'triangle', f, t, stop).connect(gainNode(ctx, 0.25)).connect(lp);
+    bp.connect(lp).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.1, 2400);
+  },
+
+  jazzguitar(ctx, dst, f, t, dur, v) {
+    // Warm Hollow-Body Archtop Jazz Guitar (Wes / Neo-Soul warmth)
+    const len = clamp(dur * 1.1 + 0.4, 0.42, 1.9);
+    const stop = t + len + 0.05;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.46, t + 0.009);
+    g.gain.exponentialRampToValueAtTime(v * 0.2, t + 0.26);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.03);
+
+    const lp = biq(ctx, 'lowpass', clamp(f * 3.4 + 420, 750, 2200), 0.55);
+    const body = biq(ctx, 'peaking', 260, 1.0);
+    body.gain.value = 3.0;
+    makeOsc(ctx, 'triangle', f, t, stop).connect(gainNode(ctx, 0.64)).connect(body);
+    makeOsc(ctx, getWarmWave(ctx, 'warmSaw', f), f, t, stop, 1.5).connect(gainNode(ctx, 0.22)).connect(body);
+    body.connect(lp).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.045, 980);
+  },
+
+  tumbi(ctx, dst, f, t, dur, v, o = {}) {
+    // High Punjabi Bhangra Tumbi: snappy taut single-string gourd twang & rapid rhythmic flick
+    const pitch = clamp(f * 1.0, 220, 1400);
+    const len = clamp(dur * 0.65 + 0.32, 0.3, 0.95);
+    const stop = t + len + 0.04;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * 0.44, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(v * 0.14, t + 0.11);
+    g.gain.exponentialRampToValueAtTime(0.00015, t + len);
+    g.gain.linearRampToValueAtTime(0, t + len + 0.03);
+
+    const bp = biq(ctx, 'peaking', clamp(pitch * 2.2, 700, 2800), 1.6);
+    bp.gain.value = 4.6;
+    const lp = biq(ctx, 'lowpass', 5200, 0.7);
+    const o1 = makeOsc(ctx, getWarmWave(ctx, 'jawari', pitch), pitch, t, stop);
+    slideTo(o1, pitch, o.from ?? pitch * 0.95, t, 0.04);
+    o1.connect(gainNode(ctx, 0.55)).connect(bp);
+    makeOsc(ctx, 'triangle', pitch, t, stop).connect(gainNode(ctx, 0.35)).connect(bp);
+    bp.connect(lp).connect(g);
+    g.connect(dst);
+    pluckClick(ctx, dst, t, v * 0.12, 3100);
+  },
+
+  rabab(ctx, dst, f, t, dur, v, o = {}) {
+    // Kashmiri / Afghan Rabab: warm skin-bellied carved wood plucked lute + sympathetic drone shimmer
+    PATCHES.oud(ctx, dst, f, t, dur, v * 0.98, o);
+  },
+
+  algoza(ctx, dst, f, t, dur, v, o = {}) {
+    // Punjabi / Sindhi Double Folk Flute (Algoza): twin slightly chorused bamboo flutes + airy breath
+    const wave = getWarmWave(ctx, 'hollow', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, dur, 0.025, 0.1, 0.84, 0.16, v * 0.36);
+    const lp = biq(ctx, 'lowpass', 3600, 0.55);
+    const o1 = makeOsc(ctx, wave, f, t, stop, -6);
+    const o2 = makeOsc(ctx, 'sine', f, t, stop, 6);
+    slideTo(o1, f, o.from ?? f * 0.94, t, 0.06);
+    slideTo(o2, f, o.from ?? f * 0.94, t, 0.06);
+    vibrato(ctx, [o1, o2], t, stop, 5.4, 11, 0.18);
+    o1.connect(gainNode(ctx, 0.46)).connect(lp);
+    o2.connect(gainNode(ctx, 0.44)).connect(lp);
+    lp.connect(g);
+    g.connect(dst);
+  },
+
+  bouzouki(ctx, dst, f, t, dur, v) {
+    // Greek / Irish Double-Course Bouzouki: bright crisp metallic paired-course ring
+    PATCHES.mandolin(ctx, dst, f, t, dur, v * 1.0);
+  },
+
+  koto(ctx, dst, f, t, dur, v, o = {}) {
+    // Traditional Japanese 13-String Koto: crisp ivory-pick transient + expressive string press bend
+    PATCHES.guzheng(ctx, dst, f, t, dur, v * 0.98, o);
+  },
+
+  shakuhachi(ctx, dst, f, t, dur, v, o = {}) {
+    // Traditional Japanese End-Blown Bamboo Shakuhachi: breathy chiff + soulful pitch scoop
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.3), 0.055, 0.12, 0.82, 0.22, v * 0.38);
+    const o1 = makeOsc(ctx, 'sine', f, t, stop);
+    const o2 = makeOsc(ctx, getWarmWave(ctx, 'hollow', f), f, t, stop);
+    slideTo(o1, f, o.from ?? f * 0.91, t, 0.095);
+    slideTo(o2, f, o.from ?? f * 0.91, t, 0.095);
+    vibrato(ctx, [o1, o2], t, stop, 4.9, 10, 0.22);
+    o1.connect(gainNode(ctx, 0.62)).connect(g);
+    o2.connect(gainNode(ctx, 0.26)).connect(g);
+
+    const br = noiseSrc(ctx, t, dur + 0.16, true);
+    const bp = biq(ctx, 'bandpass', clamp(f * 2.1, 700, 2800), 1.3);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.0001, t);
+    bg.gain.linearRampToValueAtTime(v * 0.075, t + 0.025);
+    bg.gain.exponentialRampToValueAtTime(v * 0.025, t + Math.min(dur, 0.4) + 0.05);
+    bg.gain.linearRampToValueAtTime(0, t + dur + 0.12);
+    br.connect(bp).connect(bg).connect(g);
+    g.connect(dst);
+  },
+
+  bandoneon(ctx, dst, f, t, dur, v) {
+    // Argentine Tango Bandoneon: expressive dual-reed bellows swell with gentle musette warmth
+    PATCHES.accordion(ctx, dst, f, t, dur, v * 0.98);
+  },
+
+  celestapad(ctx, dst, f, t, dur, v) {
+    // Dreamy Shimmering Celesta-Pad Blend for ambient, cinematic & lo-fi beds
+    const glass = getWarmWave(ctx, 'glass', f);
+    const g = ctx.createGain();
+    const stop = adsr(g, t, Math.max(dur, 0.5), 0.16, 0.24, 0.86, 0.45, v * 0.24);
+    const lp = biq(ctx, 'lowpass', 3400, 0.5);
+    [-6, 0, 6].forEach((d) => {
+      makeOsc(ctx, glass, f, t, stop, d).connect(gainNode(ctx, 0.26)).connect(lp);
+    });
+    if (f * 2 < 7500) {
+      makeOsc(ctx, 'sine', f * 2, t, stop, 3).connect(gainNode(ctx, 0.14)).connect(lp);
+    }
+    lp.connect(g);
+    g.connect(dst);
+  },
 };
 
 function lerpScalar(a: number, b: number, t: number): number {
@@ -2795,12 +3254,12 @@ export interface LiveVoiceHandle {
 }
 
 const SUSTAINED_LIVE_PATCHES = new Set([
-  'piano', 'epiano', 'organ', 'pipeorgan', 'harmonium', 'shrutibox', 'accordion', 'harmonica', 'melodica', 'sheng',
-  'brass', 'trumpet', 'trombone', 'frenchhorn', 'tuba', 'sax', 'clarinet', 'oboe', 'bassoon', 'duduk',
-  'flute', 'bansuri', 'piccolo', 'recorder', 'ocarina', 'panflute', 'shehnai', 'nadaswaram', 'pungi', 'shankh', 'bagpipes', 'didgeridoo',
-  'strings', 'violin', 'cello', 'sarangi', 'dilruba', 'erhu', 'ravanahatha',
-  'vocalhum', 'choir', 'warmpad', 'glasspad', 'theremin', 'keytar', 'mellotron', 'pedalsteel',
-  'sawlead', 'squarelead', 'supersaw', 'chip', 'acid', 'reese', 'sinebass', 'kazoo',
+  'piano', 'feltpiano', 'epiano', 'fmkeys', 'organ', 'pipeorgan', 'harmonium', 'shrutibox', 'accordion', 'bandoneon', 'harmonica', 'melodica', 'sheng',
+  'brass', 'brasshit', 'trumpet', 'trombone', 'frenchhorn', 'tuba', 'sax', 'clarinet', 'oboe', 'bassoon', 'duduk',
+  'flute', 'bansuri', 'algoza', 'shakuhachi', 'piccolo', 'recorder', 'ocarina', 'panflute', 'shehnai', 'nadaswaram', 'pungi', 'shankh', 'bagpipes', 'didgeridoo',
+  'strings', 'violin', 'cello', 'sarangi', 'dilruba', 'erhu', 'ravanahatha', 'distguitar',
+  'vocalhum', 'voxchop', 'whistlelead', 'choir', 'warmpad', 'glasspad', 'celestapad', 'theremin', 'keytar', 'mellotron', 'pedalsteel',
+  'sawlead', 'squarelead', 'supersaw', 'chip', 'acid', 'reese', 'moogbass', 'fmbass', 'sinebass', 'kazoo',
 ]);
 
 /**
@@ -2930,21 +3389,23 @@ export function startLivePatch(
     hg.connect(dst);
   } else {
     const waveKind: WarmWaveKind =
-      patchName === 'organ' || patchName === 'pipeorgan' || patchName === 'harmonium' || patchName === 'sheng' || patchName === 'melodica'
-        ? 'organ'
-        : patchName === 'brass' || patchName === 'trumpet' || patchName === 'trombone' || patchName === 'frenchhorn' || patchName === 'tuba' || patchName === 'sax' || patchName === 'shankh'
-          ? 'brass'
-          : patchName === 'shehnai' || patchName === 'nadaswaram' || patchName === 'pungi' || patchName === 'oboe' || patchName === 'bassoon' || patchName === 'accordion' || patchName === 'harmonica' || patchName === 'bagpipes' || patchName === 'kazoo'
-            ? 'reed'
-            : patchName === 'violin' || patchName === 'cello' || patchName === 'sarangi' || patchName === 'dilruba' || patchName === 'erhu' || patchName === 'ravanahatha' || patchName === 'mellotron'
-              ? 'bow'
-              : patchName === 'clarinet' || patchName === 'panflute' || patchName === 'duduk' || patchName === 'ocarina'
-                ? 'hollow'
-                : patchName === 'glasspad' || patchName === 'theremin'
-                  ? 'glass'
-                  : patchName === 'pedalsteel'
-                    ? 'steel'
-                    : 'warmSaw';
+      patchName === 'harmonium' || patchName === 'melodica'
+        ? 'freeReed'
+        : patchName === 'organ' || patchName === 'pipeorgan' || patchName === 'sheng'
+          ? 'organ'
+          : patchName === 'brass' || patchName === 'brasshit' || patchName === 'trumpet' || patchName === 'trombone' || patchName === 'frenchhorn' || patchName === 'tuba' || patchName === 'sax' || patchName === 'shankh'
+            ? 'brass'
+            : patchName === 'shehnai' || patchName === 'nadaswaram' || patchName === 'pungi' || patchName === 'oboe' || patchName === 'bassoon' || patchName === 'accordion' || patchName === 'bandoneon' || patchName === 'harmonica' || patchName === 'bagpipes' || patchName === 'kazoo'
+              ? 'reed'
+              : patchName === 'violin' || patchName === 'cello' || patchName === 'sarangi' || patchName === 'dilruba' || patchName === 'erhu' || patchName === 'ravanahatha' || patchName === 'mellotron'
+                ? 'bow'
+                : patchName === 'clarinet' || patchName === 'panflute' || patchName === 'duduk' || patchName === 'ocarina' || patchName === 'algoza' || patchName === 'shakuhachi'
+                  ? 'hollow'
+                  : patchName === 'glasspad' || patchName === 'celestapad' || patchName === 'fmkeys' || patchName === 'theremin'
+                    ? 'glass'
+                    : patchName === 'pedalsteel' || patchName === 'distguitar'
+                      ? 'steel'
+                      : 'warmSaw';
     const liveF =
       patchName === 'piccolo'
         ? clamp(safeF * 2, 260, 5200)
@@ -2953,7 +3414,7 @@ export function startLivePatch(
           : safeF;
     const wave = getWarmWave(ctx, waveKind, liveF);
     const lp = biq(ctx, 'lowpass', patchName === 'epiano' || patchName === 'duduk' ? 2200 : patchName === 'tuba' ? 1150 : 3400, 0.55);
-    const detuneSpread = patchName === 'accordion' ? [-11, 0, 11] : patchName === 'harmonium' ? [-4.8, 4.8] : [-3, 3];
+    const detuneSpread = patchName === 'accordion' ? [-11, 0, 11] : patchName === 'harmonium' ? [-2.8, 2.8] : [-3, 3];
     detuneSpread.forEach((d) => {
       const o = ctx.createOscillator();
       if (patchName === 'epiano' || patchName === 'flute' || patchName === 'bansuri' || patchName === 'piccolo' || patchName === 'recorder' || patchName === 'ocarina' || patchName === 'theremin') {
@@ -2967,7 +3428,7 @@ export function startLivePatch(
       o.start(t);
       registerStop(o);
     });
-    if (patchName === 'bagpipes' || patchName === 'shehnai') {
+    if (patchName === 'bagpipes') {
       const droneOsc = ctx.createOscillator();
       droneOsc.setPeriodicWave(wave);
       droneOsc.frequency.setValueAtTime(liveF * 0.5, t);

@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyDrumEdits,
+  computeTrackKeyboardDefaults,
   defaultSectionsForBars,
   diatonicChordsForSpec,
   generateBarMotifNotes,
   generateSectionChordChart,
   generateSong,
+  pickPrimaryEditableTrack,
   scaleNotesInRange,
   songDurationSeconds,
   transposeManualNotes,
@@ -14,6 +16,7 @@ import {
 import { buildMidi, decodeShareCode, encodeShareCode, makeZip } from './exportUtils';
 import { normalizeSpec, parsePrompt } from './promptParser';
 import { buildChord, mod12, swingWarp } from './theory';
+import { midiToTunedFreq } from '../audio/engine';
 
 test('buildChord constructs seventh and ninth chords accurately', () => {
   const cMaj9 = buildChord(0, 'major', 0, 2, false);
@@ -335,5 +338,111 @@ test('generateSong aligns multi-bar exactChords onto 4-bar phrases without drift
   assert.equal(song.chordAt(48).name, 'Bb');
   assert.equal(song.chordAt(64).name, 'Dm');
 });
+
+test('computeTrackKeyboardDefaults and pickPrimaryEditableTrack auto-select instrument, octave 1-6, snap, and active lane', () => {
+  const synthSpec = parsePrompt('House dance anthem at 126 BPM with Rhodes chords, 808 bass, bansuri flute lead');
+  synthSpec.bars = 8;
+  synthSpec.exactMelody = [
+    { step: 0, midi: 74, durSteps: 2, vel: 0.9 }, // D5 (Oct 5)
+    { step: 2, midi: 76, durSteps: 2, vel: 0.88 }, // E5
+    { step: 4, midi: 79, durSteps: 4, vel: 0.9 }, // G5
+  ];
+  const song = generateSong(synthSpec, 'auto-detect-seed');
+
+  assert.equal(pickPrimaryEditableTrack(synthSpec, song), 'lead');
+
+  const leadDefaults = computeTrackKeyboardDefaults(synthSpec, song, 'lead');
+  assert.equal(leadDefaults.patchId, 'bansuri');
+  assert.equal(leadDefaults.instrumentId, 'bansuri');
+  assert.ok(leadDefaults.mobileOctave >= 4 && leadDefaults.mobileOctave <= 6);
+  assert.ok(leadDefaults.baseOctave >= 1 && leadDefaults.baseOctave <= 5);
+
+  // Smooth legato glide applied between adjacent exactMelody notes on bansuri
+  assert.ok(song.tracks.lead.some((e) => typeof e.from === 'number'), 'Expected legato pitch glide on bansuri exactMelody');
+
+  const bassDefaults = computeTrackKeyboardDefaults(synthSpec, song, 'bass');
+  assert.equal(bassDefaults.patchId, 'sub808');
+  assert.equal(bassDefaults.instrumentId, 'sub808');
+  assert.ok(bassDefaults.mobileOctave >= 1 && bassDefaults.mobileOctave <= 3);
+
+  const arpDefaults = computeTrackKeyboardDefaults(synthSpec, song, 'arp');
+  assert.equal(arpDefaults.quantizeSteps, 1);
+
+  const chordsOnlySpec = parsePrompt('Warm Rhodes electric piano chords at 84 BPM with no drums');
+  chordsOnlySpec.explicitLayers = { chords: true, bass: false, lead: false, arp: false, drums: false };
+  const chordsSong = generateSong(chordsOnlySpec, 'chords-only-seed');
+  assert.equal(pickPrimaryEditableTrack(chordsOnlySpec, chordsSong), 'chords');
+  const chordDefaults = computeTrackKeyboardDefaults(chordsOnlySpec, chordsSong, 'chords');
+  assert.equal(chordDefaults.instrumentId, 'epiano');
+});
+
+test('generateSong renders exactBass, midiToTunedFreq applies concert pitch cents, and new patches auto-adopt cleanly', () => {
+  const base = parsePrompt('Bhangra track with tumbi, log drum bass, and dx7 fm keys at 120 BPM');
+  base.bars = 8;
+  base.exactBass = [
+    { step: 0, midi: 36, durSteps: 4, vel: 0.9 },
+    { step: 6, midi: 43, durSteps: 2, vel: 0.86 },
+    { step: 8, midi: 39, durSteps: 4, vel: 0.88 },
+  ];
+  const song = generateSong(base, 'exact-bass-seed');
+
+  const bassSection = song.sections.find((s) => s.layers.bass);
+  assert.ok(bassSection, 'Expected at least one section with bass active');
+  const secStartStep = bassSection.start * (song.stepsPerBar || 16);
+  const bassSteps = song.tracks.bass.filter((e) => e.t >= secStartStep && e.t < secStartStep + 16);
+  assert.deepEqual(
+    bassSteps.map((e) => [e.t - secStartStep, e.n]),
+    [
+      [0, 36],
+      [6, 43],
+      [8, 39],
+    ]
+  );
+
+  // Concert pitch tuning math: A4 (MIDI 69) at 0 cents = 440 Hz; -32 cents ~= 432 Hz
+  assert.equal(midiToTunedFreq(69, 0), 440);
+  const tuned432 = midiToTunedFreq(69, -32);
+  assert.ok(tuned432 > 431.5 && tuned432 < 432.5, `Expected ~432 Hz, got ${tuned432}`);
+
+  const newPatches = [
+    'fmkeys', 'feltpiano', 'fmbass', 'slapbass', 'moogbass', 'logdrum', 'brasshit',
+    'plucksaw', 'steelpan', 'voxchop', 'whistlelead', 'distguitar', 'mutedguitar',
+    'jazzguitar', 'tumbi', 'rabab', 'algoza', 'bouzouki', 'koto', 'shakuhachi',
+    'bandoneon', 'celestapad',
+  ];
+  for (const pid of newPatches) {
+    assert.ok(PATCH_LABEL[pid], `Missing PATCH_LABEL for ${pid}`);
+    assert.ok(PATCHES[pid], `Missing synth PATCHES[${pid}]`);
+    assert.ok(findInstrumentItem(pid), `Missing catalog entry for ${pid}`);
+  }
+
+  const tumbiDefaults = computeTrackKeyboardDefaults(base, song, 'lead');
+  assert.equal(tumbiDefaults.patchId, 'tumbi');
+  assert.equal(tumbiDefaults.instrumentId, 'tumbi');
+  const bassDefaults = computeTrackKeyboardDefaults(base, song, 'bass');
+  assert.equal(bassDefaults.patchId, 'logdrum');
+  assert.equal(bassDefaults.instrumentId, 'logdrum');
+});
+
+test('generateSong weaves dhol/damru/tabla kits and renders centered acoustic shehnai/sitar/harmonium/tanpura ensemble without FX', () => {
+  const spec = parsePrompt('dhol , harmonium ,damru , shenai ,tabla tanpura , sitar', { mixModern: false });
+  spec.bars = 8;
+  const song = generateSong(spec, 'indian-ensemble-seed');
+
+  const emittedKits = new Set(song.tracks.drums.map((e) => e.kit || song.spec.kit));
+  assert.ok(emittedKits.has('dhol'), 'Expected dhol drum hits');
+  assert.ok(emittedKits.has('damru'), 'Expected damru drum hits');
+  assert.ok(emittedKits.has('tabla'), 'Expected tabla drum hits');
+
+  assert.ok(song.tracks.lead.length > 0, 'Expected shehnai lead events');
+  assert.ok(song.tracks.chords.length > 0, 'Expected sitar accompaniment events');
+  assert.ok(song.tracks.pad.length > 0, 'Expected harmonium drone events');
+  assert.ok(song.tracks.arp.length > 0, 'Expected tanpura drone events');
+  assert.equal(song.tracks.fx.length, 0, 'Expected zero modern EDM FX sweeps');
+  assert.ok(song.tracks.arp.every((e) => (e.pan || 0) === 0), 'Expected centered tanpura resonance');
+  assert.ok(song.tracks.pad.every((e) => (e.pan || 0) === 0), 'Expected centered harmonium drone');
+});
+
+
 
 

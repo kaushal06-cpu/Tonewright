@@ -413,6 +413,47 @@ export function StudioRackPanel({
             </label>
           </div>
 
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="font-mono-tab uppercase text-[var(--tw-muted)]">Pitch Tuning (A4)</span>
+              <div className="flex items-center gap-2">
+                <span data-testid="tuning-readout" className="font-mono-tab text-[var(--tw-fg2)]">
+                  {(440 * Math.pow(2, (spec.tuningCents || 0) / 1200)).toFixed(1)} Hz
+                  {(spec.tuningCents || 0) !== 0
+                    ? ` (${(spec.tuningCents || 0) > 0 ? '+' : ''}${spec.tuningCents}c)`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSpec({ tuningCents: -32 }, false)}
+                  className="text-[10px] font-mono-tab text-[var(--tw-muted)] hover:text-[var(--tw-accent)]"
+                  title="Tune to A4 = 432 Hz"
+                >
+                  432
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSpec({ tuningCents: 0 }, false)}
+                  className="text-[10px] font-mono-tab text-[var(--tw-muted)] hover:text-[var(--tw-accent)]"
+                  title="Reset standard concert pitch A4 = 440 Hz"
+                >
+                  440
+                </button>
+              </div>
+            </div>
+            <input
+              type="range"
+              aria-label="Concert pitch tuning in cents"
+              data-testid="tuning-cents-slider"
+              min={-50}
+              max={50}
+              step={1}
+              value={spec.tuningCents || 0}
+              onChange={(e) => onUpdateSpec({ tuningCents: Number(e.target.value) }, false)}
+              className="w-full h-4 cursor-pointer"
+            />
+          </div>
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-mono-tab uppercase text-[var(--tw-muted)]">

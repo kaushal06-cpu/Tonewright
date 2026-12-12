@@ -20,7 +20,7 @@ import { ClipboardPasteAssist } from './ClipboardPasteAssist';
 import { InstrumentSymbol } from './InstrumentIcons';
 import { renderSoloNotesOffline, type SoloOfflineRenderNote } from '../audio/engine';
 import { writeClipboardText, readClipboardText } from '../utils/clipboard';
-import { diatonicChordsForSpec } from '../music/composer';
+import { computeTrackKeyboardDefaults, diatonicChordsForSpec } from '../music/composer';
 import { buildSoloMidi, encodeWav } from '../music/exportUtils';
 import {
   findInstrumentItem,
@@ -36,7 +36,7 @@ import {
 import { slug } from '../music/promptParser';
 import { PATCH_LABEL } from '../music/styles';
 import { clamp, midiToName, mod12, NOTE_NAMES, SCALES, voiceChord } from '../music/theory';
-import type { ChordInfo, CompositionSpec, ManualNoteEdit } from '../types/music';
+import type { ChordInfo, CompositionSpec, GeneratedSong, ManualNoteEdit } from '../types/music';
 
 export interface RecordedTakeNote {
   step: number;
@@ -47,6 +47,7 @@ export interface RecordedTakeNote {
 
 interface ComposerKeyboardPanelProps {
   spec: CompositionSpec;
+  song: GeneratedSong;
   activeTrack: ManualNoteEdit['track'];
   eq?: { bass: number; mid: number; treble: number };
   playing: boolean;
@@ -107,6 +108,7 @@ function triggerBlobDownload(bytes: Uint8Array, mime: string, filename: string) 
 
 export function ComposerKeyboardPanel({
   spec,
+  song,
   activeTrack,
   eq,
   playing,
@@ -127,10 +129,11 @@ export function ComposerKeyboardPanel({
   onAppendProgressionDegree,
   onToast,
 }: ComposerKeyboardPanelProps) {
-  const [baseOctave, setBaseOctave] = useState(3); // 3 => C3..C6 (37 keys)
-  const [quantizeSteps, setQuantizeSteps] = useState(2);
+  const initialDefaults = computeTrackKeyboardDefaults(spec, song, activeTrack);
+  const [baseOctave, setBaseOctave] = useState(initialDefaults.baseOctave); // 1..5 => C1..C4 up to C5..C8
+  const [quantizeSteps, setQuantizeSteps] = useState<number>(initialDefaults.quantizeSteps);
   const [instrumentMode, setInstrumentMode] = useState<'studio' | 'track'>('studio');
-  const [selectedInstrumentId, setSelectedInstrumentId] = useState('piano');
+  const [selectedInstrumentId, setSelectedInstrumentId] = useState(initialDefaults.instrumentId);
   const [browserOpen, setBrowserOpen] = useState(true);
   const [browserCategory, setBrowserCategory] = useState<InstrumentStudioCategory>('all');
   const [instrumentQuery, setInstrumentQuery] = useState('');
@@ -138,8 +141,22 @@ export function ComposerKeyboardPanel({
   const [sustainPedal, setSustainPedal] = useState(false);
   const [scaleFilter, setScaleFilter] = useState(false);
   const [mobileKeyMode, setMobileKeyMode] = useState<'alphabet' | 'piano'>('alphabet');
-  const [mobileOctave, setMobileOctave] = useState(4);
+  const [mobileOctave, setMobileOctave] = useState(initialDefaults.mobileOctave); // 1..6
   const [showMobileSharps, setShowMobileSharps] = useState(true);
+
+  const lastAutoSyncKeyRef = useRef<string>(
+    `${song.seed}|${activeTrack}|${spec.patches[activeTrack] || ''}`
+  );
+  useEffect(() => {
+    const syncKey = `${song.seed}|${activeTrack}|${spec.patches[activeTrack] || ''}`;
+    if (lastAutoSyncKeyRef.current === syncKey) return;
+    lastAutoSyncKeyRef.current = syncKey;
+    const next = computeTrackKeyboardDefaults(spec, song, activeTrack);
+    setSelectedInstrumentId(next.instrumentId);
+    setBaseOctave(next.baseOctave);
+    setMobileOctave(next.mobileOctave);
+    setQuantizeSteps(next.quantizeSteps);
+  }, [song, spec, activeTrack]);
 
   // Live held/active visual states
   const [heldMidis, setHeldMidis] = useState<Set<number>>(() => new Set());
@@ -201,7 +218,7 @@ export function ComposerKeyboardPanel({
     });
   }, [browserCategory, instrumentQuery]);
 
-  const baseMidi = clamp((baseOctave + 1) * 12, 24, 60); // C3 = 48 when baseOctave=3
+  const baseMidi = clamp((baseOctave + 1) * 12, 24, 72); // C1 = 24 up to C5 = 72 (C5..C8)
 
   const scaleSet = useMemo(() => {
     const sc = SCALES[spec.scale] || SCALES.minor;
@@ -699,6 +716,7 @@ export function ComposerKeyboardPanel({
         patchName: activeSoundPatch,
         bpm: spec.bpm,
         eq,
+        tuningCents: spec.tuningCents,
       });
       const { bytes } = encodeWav(buf, true);
       const baseName = slug(activeInstrumentDisplayName || activeSoundPatch) || 'instrument';
@@ -808,7 +826,13 @@ export function ComposerKeyboardPanel({
             <button
               type="button"
               aria-label="Octave down"
-              onClick={() => setBaseOctave((o) => clamp(o - 1, 2, 4))}
+              onClick={() => {
+                setMobileOctave((o) => {
+                  const next = clamp(o - 1, 1, 6);
+                  setBaseOctave(clamp(next - 1, 1, 5));
+                  return next;
+                });
+              }}
               className="px-1.5 text-xs font-bold text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]"
             >
               -
@@ -819,11 +843,41 @@ export function ComposerKeyboardPanel({
             <button
               type="button"
               aria-label="Octave up"
-              onClick={() => setBaseOctave((o) => clamp(o + 1, 2, 4))}
+              onClick={() => {
+                setMobileOctave((o) => {
+                  const next = clamp(o + 1, 1, 6);
+                  setBaseOctave(clamp(next - 1, 1, 5));
+                  return next;
+                });
+              }}
               className="px-1.5 text-xs font-bold text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]"
             >
               +
             </button>
+            <span className="h-3.5 w-px bg-[var(--tw-line)] mx-0.5 hidden sm:inline-block" />
+            <span className="font-mono-tab text-[10px] uppercase text-[var(--tw-muted)] hidden sm:inline">
+              Oct
+            </span>
+            <div className="hidden sm:flex items-center gap-0.5">
+              {[1, 2, 3, 4, 5, 6].map((oct) => (
+                <button
+                  key={oct}
+                  type="button"
+                  data-testid={`desktop-oct-${oct}`}
+                  onClick={() => {
+                    setMobileOctave(oct);
+                    setBaseOctave(clamp(oct - 1, 1, 5));
+                  }}
+                  className={`w-6 h-5 rounded text-[11px] font-mono-tab font-semibold transition-colors ${
+                    mobileOctave === oct
+                      ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                      : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)] hover:bg-[var(--tw-panel)]'
+                  }`}
+                >
+                  {oct}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -1206,22 +1260,49 @@ export function ComposerKeyboardPanel({
                 # Sharps
               </button>
             )}
-            <div className="flex items-center gap-1 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)] px-1.5 py-0.5">
+            <div className="flex items-center gap-0.5 rounded-lg bg-[var(--tw-panel2)] border border-[var(--tw-line)] px-1 py-0.5">
               <button
                 type="button"
                 aria-label="Mobile octave down"
-                onClick={() => setMobileOctave((o) => clamp(o - 1, 2, 6))}
+                onClick={() => {
+                  setMobileOctave((o) => {
+                    const next = clamp(o - 1, 1, 6);
+                    setBaseOctave(clamp(next - 1, 1, 5));
+                    return next;
+                  });
+                }}
                 className="w-6 h-6 text-xs font-bold text-[var(--tw-fg2)]"
               >
                 -
               </button>
-              <span className="font-mono-tab text-[11px] font-bold text-[var(--tw-fg)] px-1 whitespace-nowrap">
-                Oct {mobileOctave}
-              </span>
+              {[1, 2, 3, 4, 5, 6].map((oct) => (
+                <button
+                  key={oct}
+                  type="button"
+                  data-testid={`mobile-oct-${oct}`}
+                  onClick={() => {
+                    setMobileOctave(oct);
+                    setBaseOctave(clamp(oct - 1, 1, 5));
+                  }}
+                  className={`px-1.5 h-6 rounded text-[11px] font-mono-tab font-bold transition-colors ${
+                    mobileOctave === oct
+                      ? 'bg-[var(--tw-accent)] text-[var(--tw-accent-ink)]'
+                      : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
+                  }`}
+                >
+                  {oct}
+                </button>
+              ))}
               <button
                 type="button"
                 aria-label="Mobile octave up"
-                onClick={() => setMobileOctave((o) => clamp(o + 1, 2, 6))}
+                onClick={() => {
+                  setMobileOctave((o) => {
+                    const next = clamp(o + 1, 1, 6);
+                    setBaseOctave(clamp(next - 1, 1, 5));
+                    return next;
+                  });
+                }}
                 className="w-6 h-6 text-xs font-bold text-[var(--tw-fg2)]"
               >
                 +

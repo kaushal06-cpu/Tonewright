@@ -63,10 +63,10 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   const dryBus = ctx.createGain();
   const duckBus = ctx.createGain();
   const sumBus = ctx.createGain();
-  sumBus.gain.value = 0.42; // High studio headroom so full multi-track chords/bass/drums never clip
+  sumBus.gain.value = 0.95; // Full-presence summing stage driving clean mastering compression
 
-  const subCleanHP = biq(ctx, 'highpass', 32, 0.55); // Remove sub-sonic DC rumble eating limiter headroom
-  const toneLP = biq(ctx, 'lowpass', 16500, 0.55);
+  const subCleanHP = biq(ctx, 'highpass', 30, 0.55); // Remove sub-sonic DC rumble eating limiter headroom
+  const toneLP = biq(ctx, 'lowpass', 16500, 0.5);
 
   const eqBass = biq(ctx, 'lowshelf', 100);
   const eqMid = biq(ctx, 'peaking', 1100, 0.8);
@@ -76,24 +76,27 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   const warmthLow = biq(ctx, 'lowshelf', 210);
   warmthLow.gain.value = 0.6;
 
-  // Transparent bus glue compressor
+  // Transparent bus glue compressor + clean studio makeup stage
   const glue = ctx.createDynamicsCompressor();
-  glue.threshold.value = -16;
+  glue.threshold.value = -14;
   glue.knee.value = 12;
-  glue.ratio.value = 1.5;
-  glue.attack.value = 0.025;
-  glue.release.value = 0.24;
+  glue.ratio.value = 2.0;
+  glue.attack.value = 0.018;
+  glue.release.value = 0.22;
 
-  // Fast peak-catching brickwall safety limiter (prevents browser DAC clipping clicks/crackles)
-  const limiter = ctx.createDynamicsCompressor();
-  limiter.threshold.value = -2.8;
-  limiter.knee.value = 4;
-  limiter.ratio.value = 14;
-  limiter.attack.value = 0.0015;
-  limiter.release.value = 0.14;
+  const makeupGain = ctx.createGain();
+  makeupGain.gain.value = 1.42;
 
   const masterGain = ctx.createGain();
-  masterGain.gain.value = 0.86;
+  masterGain.gain.value = 1.22;
+
+  // Fast peak-catching brickwall safety limiter AFTER masterGain so louder master drives punch cleanly without DAC clipping
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -0.9;
+  limiter.knee.value = 2.5;
+  limiter.ratio.value = 18;
+  limiter.attack.value = 0.0012;
+  limiter.release.value = 0.09;
 
   let analyser: AnalyserNode | null = null;
   if (withAnalyser && 'createAnalyser' in ctx) {
@@ -105,7 +108,7 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   // Silk Convolution Reverb Send (high-passed cleanly so low-end never muddies)
   const revIn = ctx.createGain();
   const revHP = biq(ctx, 'highpass', 260, 0.55);
-  const revLP = biq(ctx, 'lowpass', 4600, 0.5);
+  const revLP = biq(ctx, 'lowpass', 4200, 0.48);
   const convolver = ctx.createConvolver();
   convolver.buffer = makeStudioIR(ctx, 2.0);
   const revOut = ctx.createGain();
@@ -126,7 +129,7 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   const delFbR = ctx.createGain();
   delFbL.gain.value = 0.22;
   delFbR.gain.value = 0.22;
-  const delDamp = biq(ctx, 'lowpass', 2800, 0.6);
+  const delDamp = biq(ctx, 'lowpass', 2400, 0.55);
   const delPanL = ctx.createStereoPanner();
   const delPanR = ctx.createStereoPanner();
   delPanL.pan.value = -0.42;
@@ -189,14 +192,15 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
   eqBass.connect(eqMid);
   eqMid.connect(eqTreble);
   eqTreble.connect(glue);
-  glue.connect(limiter);
-  limiter.connect(masterGain);
+  glue.connect(makeupGain);
+  makeupGain.connect(masterGain);
+  masterGain.connect(limiter);
 
   if (analyser) {
-    masterGain.connect(analyser);
+    limiter.connect(analyser);
     analyser.connect(ctx.destination);
   } else {
-    masterGain.connect(ctx.destination);
+    limiter.connect(ctx.destination);
   }
 
   // Per-track strips
@@ -271,12 +275,12 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     sendChorus[t] = cs;
   }
 
-  // Dedicated Studio Keys & Chords audition bus (clean studio room send)
+  // Dedicated Studio Keys & Chords audition bus (clean loud studio room send)
   const auditionBus = ctx.createGain();
-  auditionBus.gain.value = 0.82;
+  auditionBus.gain.value = 1.18;
   auditionBus.connect(dryBus);
   const auditionRev = ctx.createGain();
-  auditionRev.gain.value = 0.16;
+  auditionRev.gain.value = 0.18;
   auditionBus.connect(auditionRev);
   auditionRev.connect(revIn);
 
@@ -384,15 +388,22 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
     for (const t of TRACKS) {
       const m = mix[t] || { vol: 0.8, pan: 0, mute: false, solo: false };
       const audible = !m.mute && (!anySolo || m.solo);
-      const gainVal = audible ? clamp(m.vol, 0, 1) * 0.72 : 0;
+      const gainVal = audible ? clamp(m.vol, 0, 1) * 1.08 : 0;
       tracks[t].gain.setTargetAtTime(gainVal, now, 0.025);
       panners[t].pan.setTargetAtTime(clamp(m.pan || 0, -1, 1), now, 0.025);
     }
 
-    masterGain.gain.setTargetAtTime(clamp(master, 0, 1) * 0.88, now, 0.025);
-    revOut.gain.setTargetAtTime(spec.space * 0.26, now, 0.04);
-    delOut.gain.setTargetAtTime(spec.echo * 0.20, now, 0.04);
-    chOut.gain.setTargetAtTime((spec.width ?? 0.6) * 0.14, now, 0.04);
+    const styleDef = STYLES[spec.genre];
+    const isPureAcoustic =
+      !spec.mixModern &&
+      (Boolean(styleDef?.indian) ||
+        spec.arrangementStyle === 'traditional_folk' ||
+        spec.arrangementStyle === 'classical');
+
+    masterGain.gain.setTargetAtTime(clamp(master, 0, 1) * 1.32, now, 0.025);
+    revOut.gain.setTargetAtTime(isPureAcoustic ? clamp(spec.space * 0.24, 0, 0.11) : spec.space * 0.26, now, 0.04);
+    delOut.gain.setTargetAtTime(isPureAcoustic ? 0 : spec.echo * 0.20, now, 0.04);
+    chOut.gain.setTargetAtTime(isPureAcoustic ? 0 : (spec.width ?? 0.6) * 0.14, now, 0.04);
 
     const beatSec = 60 / Math.max(40, spec.bpm);
     delL.delayTime.setTargetAtTime(clamp(beatSec * 0.5, 0.08, 1.2), now, 0.08);
@@ -400,7 +411,11 @@ export function createMasterGraph(ctx: BaseAudioContext, withAnalyser = true): M
 
     const lpHz = 4200 + Math.pow(spec.brightness, 1.2) * 13500;
     toneLP.frequency.setTargetAtTime(lpHz, now, 0.05);
-    warmthLow.gain.setTargetAtTime(clamp(spec.warmth * 6.5, 0, 2.4), now, 0.05);
+    warmthLow.gain.setTargetAtTime(
+      isPureAcoustic ? clamp(spec.warmth * 2.2, 0, 0.65) : clamp(spec.warmth * 6.5, 0, 2.4),
+      now,
+      0.05
+    );
 
     eqBass.gain.setTargetAtTime(clamp(eq.bass, -12, 12), now, 0.03);
     eqMid.gain.setTargetAtTime(clamp(eq.mid, -12, 12), now, 0.03);

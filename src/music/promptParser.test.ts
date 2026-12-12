@@ -410,5 +410,103 @@ test('mergeAISpec preserves real-world modern songs in regional languages, flat 
   assert.equal(daklaSpec.drums, true);
 });
 
+test('parsePrompt routes modern regional song prompts to modern pop/trap instead of classical sitar hindustani', () => {
+  const blueEyesPrompt = parsePrompt('honey sighn blue eyes punjabi song', { mixModern: false });
+  assert.equal(blueEyesPrompt.genre, 'pop');
+  assert.notEqual(blueEyesPrompt.patches.lead, 'sitar');
+
+  const brownRangPrompt = parsePrompt('brown rang', { mixModern: false });
+  assert.equal(brownRangPrompt.genre, 'trap');
+});
+
+test('parsePrompt and mergeAISpec auto-adopt new instruments, 432 Hz concert tuning, and exactBass/sourceUrl', () => {
+  const bhangra = parsePrompt('Punjabi folk bhangra with tumbi, algoza, dhol, and brass hit at 432 Hz', {
+    mixModern: false,
+  });
+  assert.equal(bhangra.patches.lead, 'tumbi');
+  assert.equal(bhangra.patches.chords, 'brasshit');
+  assert.equal(bhangra.kit, 'dhol');
+  assert.equal(bhangra.tuningCents, -32);
+
+  const synthSpec = parsePrompt('Amapiano log drum bass with vocal chop lead, dx7 fm keys, and tropical pluck at +12 cents');
+  assert.equal(synthSpec.patches.bass, 'logdrum');
+  assert.equal(synthSpec.patches.lead, 'voxchop');
+  assert.equal(synthSpec.patches.chords, 'fmkeys');
+  assert.equal(synthSpec.patches.arp, 'plucksaw');
+  assert.equal(synthSpec.tuningCents, 12);
+
+  const rockSpec = parsePrompt('Hard rock distorted guitar riff with slap bass and shakuhachi');
+  assert.equal(rockSpec.patches.lead, 'distguitar');
+  assert.equal(rockSpec.patches.bass, 'slapbass');
+
+  const kotoSpec = parsePrompt('Japanese koto and shakuhachi with steelpan');
+  assert.equal(kotoSpec.patches.arp, 'koto');
+  assert.equal(kotoSpec.patches.lead, 'shakuhachi');
+
+  const mergedYouTube = mergeAISpec(parsePrompt('youtube song'), {
+    title: 'Sample Hit',
+    isRealWorldSong: true,
+    matchedSongTitle: 'Sample Hit',
+    matchedArtist: 'Test Artist',
+    sourceUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    tuningCents: -18,
+    bass: 'moogbass',
+    chords: 'mutedguitar',
+    lead: 'whistlelead',
+    pad: 'celestapad',
+    arp: 'bouzouki',
+    exactBass: [
+      { step: 0, note: 'E2', durSteps: 4, vel: 0.9 },
+      { step: 8, note: 'B2', durSteps: 4, vel: 0.85 },
+    ],
+  });
+  assert.equal(mergedYouTube.tuningCents, -18);
+  assert.equal(mergedYouTube.patches.bass, 'moogbass');
+  assert.equal(mergedYouTube.patches.chords, 'mutedguitar');
+  assert.equal(mergedYouTube.patches.lead, 'whistlelead');
+  assert.equal(mergedYouTube.patches.pad, 'celestapad');
+  assert.equal(mergedYouTube.patches.arp, 'bouzouki');
+  assert.equal(mergedYouTube.exactBass?.length, 2);
+  assert.equal(mergedYouTube.exactBass?.[0].midi, 40);
+  assert.equal(mergedYouTube.matchedSong?.sourceUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+});
+
+test('parsePrompt and mergeAISpec preserve full Indian acoustic ensemble (dhol, harmonium, damru, shehnai, tabla, tanpura, sitar) without Velvet Dusk or bansuri', () => {
+  const prompt = 'dhol , harmonium ,damru , shenai ,tabla tanpura , sitar';
+  const spec = parsePrompt(prompt, { mixModern: false });
+
+  assert.equal(spec.genre, 'hindustani');
+  assert.ok(spec.bpm >= 100, `Expected festive acoustic ensemble BPM >= 100, got ${spec.bpm}`);
+  assert.equal(spec.patches.lead, 'shehnai');
+  assert.equal(spec.patches.chords, 'sitar');
+  assert.equal(spec.patches.pad, 'harmonium');
+  assert.equal(spec.patches.arp, 'tanpura');
+  assert.equal(spec.kit, 'dhol');
+  assert.deepEqual(spec.secondaryKits, ['damru', 'tabla']);
+  assert.equal(spec.explicitLayers?.lead, true);
+  assert.equal(spec.explicitLayers?.chords, true);
+  assert.equal(spec.explicitLayers?.pad, true);
+  assert.equal(spec.explicitLayers?.arp, true);
+  assert.equal(spec.explicitLayers?.drums, true);
+  assert.ok(!/velvet|dusk/i.test(spec.title), `Unexpected modern title: ${spec.title}`);
+  assert.ok(!/bansuri/i.test(spec.notes), `Unexpected unrequested bansuri in notes: ${spec.notes}`);
+  assert.ok(spec.echo <= 0.05 && spec.warmth <= 0.14, 'Expected pure acoustic mix settings');
+
+  // Even if an AI response tries to overwrite title/notes/lead with "Velvet Dusk" & "bansuri", mergeAISpec blocks it
+  const merged = mergeAISpec(spec, {
+    title: 'Velvet Dusk',
+    bpm: 72,
+    lead: 'bansuri',
+    notes: 'A warm Hindustani piece in G minor. Bansuri leads over a tanpura drone.',
+  });
+  assert.ok(!/velvet|dusk/i.test(merged.title), `mergeAISpec leaked forbidden title: ${merged.title}`);
+  assert.equal(merged.patches.lead, 'shehnai');
+  assert.ok(!/bansuri/i.test(merged.notes), `mergeAISpec leaked bansuri note: ${merged.notes}`);
+  assert.deepEqual(merged.secondaryKits, ['damru', 'tabla']);
+});
+
+
+
+
 
 
