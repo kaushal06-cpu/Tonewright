@@ -38,6 +38,7 @@ class StudioAudioEngine {
   private startStep = 0;
   private snapshot: StudioStateSnapshot | null = null;
   private sessionBuses: Record<TrackId, GainNode> | null = null;
+  private sessionPanPool: Record<TrackId, StereoPannerNode[]> | null = null;
   private liveVoices = new Map<string, LiveVoiceHandle>();
   private sustainedVoices: LiveVoiceHandle[] = [];
 
@@ -46,7 +47,11 @@ class StudioAudioEngine {
       const AC =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AC();
+      try {
+        this.ctx = new AC({ latencyHint: 'playback' });
+      } catch {
+        this.ctx = new AC();
+      }
       this.graph = createMasterGraph(this.ctx, true);
     }
     if (this.ctx.state === 'suspended') {
@@ -59,14 +64,16 @@ class StudioAudioEngine {
   private fadeOutSessionBuses() {
     if (!this.ctx || !this.sessionBuses) return;
     const oldBuses = this.sessionBuses;
+    const oldPool = this.sessionPanPool;
     this.sessionBuses = null;
+    this.sessionPanPool = null;
     const now = this.ctx.currentTime;
     for (const t of TRACKS) {
       const g = oldBuses[t];
       try {
         g.gain.cancelScheduledValues(now);
         g.gain.setValueAtTime(g.gain.value, now);
-        g.gain.linearRampToValueAtTime(0, now + 0.025);
+        g.gain.linearRampToValueAtTime(0, now + 0.03);
       } catch {
         // ignore
       }
@@ -75,26 +82,38 @@ class StudioAudioEngine {
       for (const t of TRACKS) {
         try {
           oldBuses[t].disconnect();
+          if (oldPool?.[t]) {
+            for (const p of oldPool[t]) p.disconnect();
+          }
         } catch {
           // ignore
         }
       }
-    }, 60);
+    }, 80);
   }
 
   private createSessionBuses(): Record<TrackId, GainNode> | null {
     if (!this.ctx || !this.graph) return null;
     this.fadeOutSessionBuses();
     const buses = {} as Record<TrackId, GainNode>;
+    const panPool = {} as Record<TrackId, StereoPannerNode[]>;
     const now = this.ctx.currentTime;
+    const panValues = [-0.45, -0.25, 0, 0.25, 0.45];
     for (const t of TRACKS) {
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(1, now + 0.012);
+      g.gain.linearRampToValueAtTime(1, now + 0.014);
       g.connect(this.graph.tracks[t]);
       buses[t] = g;
+      panPool[t] = panValues.map((pv) => {
+        const p = this.ctx!.createStereoPanner();
+        p.pan.value = pv;
+        p.connect(g);
+        return p;
+      });
     }
     this.sessionBuses = buses;
+    this.sessionPanPool = panPool;
     return buses;
   }
 
@@ -130,7 +149,7 @@ class StudioAudioEngine {
     this.cursor = startS;
     this.nextStep = startS;
     this.startStep = startS;
-    this.startAudioTime = ctx.currentTime + 0.05;
+    this.startAudioTime = ctx.currentTime + 0.07;
     this.finished = false;
     this.playing = true;
 
@@ -139,7 +158,7 @@ class StudioAudioEngine {
     this.graph?.startTexture(snap.spec.texture);
 
     this.scheduleLoop();
-    this.timerId = window.setInterval(() => this.scheduleLoop(), 32);
+    this.timerId = window.setInterval(() => this.scheduleLoop(), 25);
   }
 
   pause(snap: StudioStateSnapshot) {
@@ -278,7 +297,7 @@ class StudioAudioEngine {
     const style = STYLES[spec.genre];
     const effBpm = spec.bpm * this.playbackRate;
     const stepSec = 60 / (effBpm * 4);
-    const ahead = 0.18;
+    const ahead = 0.36;
     const now = this.ctx.currentTime;
     const targetTracks = this.sessionBuses || this.graph.tracks;
 
@@ -309,7 +328,7 @@ class StudioAudioEngine {
       const spb = song.stepsPerBar || 16;
       const beatDiv = spec.timeSignature === '6/8' ? 6 : 4;
       if (this.metronomeEnabled && wrappedStep % beatDiv === 0) {
-        const clickTime = Math.max(now + 0.005, baseTime);
+        const clickTime = Math.max(now + 0.008, baseTime);
         this.playMetronomeClick(clickTime, wrappedStep % spb === 0);
       }
 
@@ -319,6 +338,7 @@ class StudioAudioEngine {
 
       for (const track of TRACKS) {
         const dst = targetTracks[track];
+        const pool = this.sessionPanPool?.[track];
         const evs = song.tracks[track];
         for (let i = 0; i < evs.length; i++) {
           const ev = evs[i];
@@ -326,9 +346,9 @@ class StudioAudioEngine {
           const warped = swingWarp(ev.t, spec.swing, swP);
           const dt = (warped - windowStart) * stepSec;
           const jitter = track === 'drums' && ev.lane === 'kick' ? 0 : Math.random() * human * 0.6;
-          const tPlay = Math.max(now + 0.008, baseTime + dt + jitter);
+          const tPlay = Math.max(now + 0.01, baseTime + dt + jitter);
           const durSec = Math.max(0.04, ev.d * stepSec);
-          const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.92);
+          const vel = clamp(ev.v * song.fadeAt(ev.t), 0.05, 0.90);
 
           if (track === 'drums') {
             playDrumHit(kit, ev.lane || 'kick', this.ctx, dst, tPlay, vel, ev.p);
@@ -340,11 +360,9 @@ class StudioAudioEngine {
           } else {
             const patch = spec.patches[track] || style[track].patch[0];
             let noteDst: AudioNode = dst;
-            if (ev.pan && Math.abs(ev.pan) > 0.02) {
-              const panner = this.ctx.createStereoPanner();
-              panner.pan.setValueAtTime(clamp(ev.pan, -0.95, 0.95), tPlay);
-              panner.connect(dst);
-              noteDst = panner;
+            if (ev.pan && Math.abs(ev.pan) > 0.04 && pool && pool.length === 5) {
+              const idx = clamp(Math.round((clamp(ev.pan, -0.45, 0.45) + 0.45) / 0.225), 0, 4);
+              noteDst = pool[idx];
             }
             playPatch(patch, this.ctx, noteDst, mtof(ev.n), tPlay, durSec, vel, {
               from: ev.from ? mtof(ev.from) : undefined,

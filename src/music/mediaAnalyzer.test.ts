@@ -261,5 +261,58 @@ test('classifyVisualFeatures differentiates distinct subjects that share identic
     horizonScene.patches.lead,
     'Distinct subjects with similar color palette should select tailored lead instruments'
   );
+
+  const monochromeStudy = classifyVisualFeatures({
+    ...sharedColorBase,
+    warmRatio: 0.05,
+    coolRatio: 0.05,
+    greenRatio: 0.04,
+    saturation: 0.08,
+    contrast: 0.34,
+    centerEdgeDensity: 0.18,
+    peripheryEdgeDensity: 0.16,
+  });
+  assert.equal(monochromeStudy.genre, 'classical');
+  assert.equal(monochromeStudy.patches.lead, 'piano');
+  assert.equal(monochromeStudy.texture, 'none');
+
+  const warmCourtyard = classifyVisualFeatures({
+    ...sharedColorBase,
+    avgLuminance: 0.54,
+    centerEdgeDensity: 0.2,
+    peripheryEdgeDensity: 0.19,
+    gridVariance: 0.075,
+    topLuminance: 0.52,
+    bottomLuminance: 0.49,
+  });
+  assert.equal(warmCourtyard.genre, 'bossa');
+  assert.equal(warmCourtyard.patches.lead, 'acousticguitar');
+});
+
+test('decodeNotesFromSamples generates distinct audioProfile instrumentation by register and dynamics', () => {
+  const sr = 22050;
+  // Deep slow cello-range notes (G2, A2, C3, D3)
+  const lowSlow = synthesizeToneSequence([98.0, 110.0, 130.81, 146.83], 0.9, sr);
+  const lowDecoded = decodeNotesFromSamples(lowSlow, sr);
+  assert.ok(lowDecoded.audioProfile, 'Expected audioProfile on decoded low audio');
+
+  // High rapid bright melody (C5, E5, G5, B5, D6, C6, A5, G5)
+  const highFast = synthesizeToneSequence(
+    [523.25, 659.25, 783.99, 987.77, 1174.66, 1046.5, 880.0, 783.99],
+    0.22,
+    sr
+  );
+  const highDecoded = decodeNotesFromSamples(highFast, sr);
+  assert.ok(highDecoded.audioProfile, 'Expected audioProfile on decoded bright fast audio');
+
+  assert.ok(
+    highDecoded.audioProfile!.spectralBrightness > lowDecoded.audioProfile!.spectralBrightness,
+    'Bright high melody must measure higher spectralBrightness than low warm melody'
+  );
+  assert.notEqual(
+    highDecoded.audioProfile!.title,
+    lowDecoded.audioProfile!.title,
+    'Distinct audio timbres and registers should produce distinct audioProfile titles'
+  );
 });
 

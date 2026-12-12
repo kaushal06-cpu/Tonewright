@@ -69,7 +69,7 @@ export function StudioRackPanel({
     <section
       id="studio-section"
       aria-label="Studio and Mastering Console"
-      className="rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-5 md:space-y-6"
+      className="scroll-mt-16 md:scroll-mt-6 rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-5 md:space-y-6"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-display text-lg font-bold text-[var(--tw-fg)]">Studio &amp; Mastering</h2>

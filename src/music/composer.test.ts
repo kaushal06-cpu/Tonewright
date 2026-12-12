@@ -12,7 +12,7 @@ import {
   transposeManualNotes,
 } from './composer';
 import { buildMidi, decodeShareCode, encodeShareCode, makeZip } from './exportUtils';
-import { parsePrompt } from './promptParser';
+import { normalizeSpec, parsePrompt } from './promptParser';
 import { buildChord, mod12, swingWarp } from './theory';
 
 test('buildChord constructs seventh and ninth chords accurately', () => {
@@ -317,4 +317,23 @@ test('generateSong honors 3/4 and 6/8 12-step bars and keeps solo acoustic cultu
   assert.ok(outroLeads.length > 0, 'Expected solo bansuri lead to remain audible in outro');
   assert.equal(bansuriSong.tracks.fx.length, 0, 'Pure bansuri meditation must not emit synthetic EDM FX');
 });
+
+test('generateSong aligns multi-bar exactChords onto 4-bar phrases without drifting to 3-bar cycles', () => {
+  const base = parsePrompt('Pop song at 100 BPM', { mixModern: false });
+  const merged = normalizeSpec({
+    ...base,
+    bars: 8,
+    exactChords: [
+      { bar: 0, rootPc: 2, ints: [0, 3, 7], name: 'Dm' },
+      { bar: 2, rootPc: 10, ints: [0, 4, 7], name: 'Bb' },
+    ],
+  });
+  const song = generateSong(merged, 'chord-align-seed');
+  assert.equal(song.chordAt(0).name, 'Dm');
+  assert.equal(song.chordAt(16).name, 'Dm');
+  assert.equal(song.chordAt(32).name, 'Bb');
+  assert.equal(song.chordAt(48).name, 'Bb');
+  assert.equal(song.chordAt(64).name, 'Dm');
+});
+
 

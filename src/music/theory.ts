@@ -243,7 +243,7 @@ export function parseNoteNameToMidi(raw: string, fallbackOctave = 4): number | n
   if (m[2] === '#' || m[2] === '♯') pc += 1;
   else if (m[2] === 'b' || m[2] === '♭') pc -= 1;
   const oct = m[3] !== undefined ? clamp(parseInt(m[3], 10), 1, 7) : fallbackOctave;
-  return clamp((oct + 1) * 12 + mod12(pc), 24, 108);
+  return clamp((oct + 1) * 12 + pc, 24, 108);
 }
 
 /** Parse chord symbol like "C", "Am", "Fmaj7", "G7", "Dm9", "Bdim" into rootPc + intervals. */

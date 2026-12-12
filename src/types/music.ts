@@ -139,6 +139,13 @@ export interface CompositionSpec {
   chordPattern16?: string;
   arpPattern16?: string;
   customDrumPattern?: CustomDrumPattern;
+  arrangementStyle?: 'modern_song' | 'traditional_folk' | 'classical' | 'studio';
+  matchedSong?: {
+    title: string;
+    artist: string;
+    language?: string;
+    sources?: { title: string; url: string }[];
+  };
 }
 
 export interface ChordInfo {

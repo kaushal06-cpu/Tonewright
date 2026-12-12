@@ -298,5 +298,117 @@ test('parsePrompt enforces cultural purity, explicit meters, bar lengths, inline
     inlineNotes.exactMelody.slice(0, 5).map((n) => n.midi),
     [60, 62, 64, 67, 69]
   );
+
+  const cleanSufi = parsePrompt('Soulful Indian Sufi acoustic ballad with bansuri and tabla at 84 BPM');
+  assert.equal(cleanSufi.genre, 'hindustani');
+  assert.equal(cleanSufi.texture, 'none');
+
+  const lockedMerge = mergeAISpec(cleanSufi, {
+    genre: 'lofi',
+    texture: 'vinyl',
+    lead: 'bansuri',
+  });
+  assert.equal(lockedMerge.genre, 'hindustani');
+  assert.equal(lockedMerge.texture, 'none');
 });
+
+test('parsePrompt and mergeAISpec keep solo dhol authentic without Velvet Dusk, bansuri, or 72 BPM slump', () => {
+  const dholSpec = parsePrompt('dhol', { mixModern: false });
+  assert.equal(dholSpec.kit, 'dhol');
+  assert.equal(dholSpec.drums, true);
+  assert.ok(dholSpec.bpm >= 110, `Expected authentic dhol BPM >= 110, got ${dholSpec.bpm}`);
+  assert.equal(dholSpec.explicitLayers?.drums, true);
+  assert.equal(dholSpec.explicitLayers?.lead, false);
+  assert.equal(dholSpec.explicitLayers?.chords, false);
+  assert.equal(dholSpec.explicitLayers?.bass, false);
+  assert.equal(dholSpec.explicitLayers?.pad, false);
+  assert.ok(dholSpec.customDrumPattern?.kick && dholSpec.customDrumPattern?.perc);
+  assert.ok(!dholSpec.title.toLowerCase().includes('velvet'), `Title must not use modern Velvet word: ${dholSpec.title}`);
+  assert.ok(!dholSpec.notes.toLowerCase().includes('bansuri'), `Description must not claim unrequested bansuri: ${dholSpec.notes}`);
+
+  const aiMergedDhol = mergeAISpec(dholSpec, {
+    title: 'Velvet Dusk',
+    bpm: 72,
+    lead: 'bansuri',
+    chords: 'harmonium',
+    arp: 'tanpura',
+    notes: 'Bansuri leads over a tanpura drone',
+  });
+  assert.equal(aiMergedDhol.kit, 'dhol');
+  assert.ok(aiMergedDhol.bpm >= 110);
+  assert.ok(!aiMergedDhol.title.toLowerCase().includes('velvet'));
+  assert.ok(!aiMergedDhol.notes.toLowerCase().includes('bansuri'));
+  assert.equal(aiMergedDhol.explicitLayers?.lead, false);
+
+  const fastDhol = parsePrompt('Punjabi dhol bhangra fast', { mixModern: false });
+  assert.equal(fastDhol.kit, 'dhol');
+  assert.ok(fastDhol.bpm >= 120);
+
+  const modernDhol = applyMixModeToSpec(dholSpec, true);
+  assert.equal(modernDhol.mixModern, true);
+  assert.equal(modernDhol.explicitLayers?.bass, true);
+  assert.equal(modernDhol.explicitLayers?.chords, true);
+});
+
+test('mergeAISpec preserves real-world modern songs in regional languages, flat keys, and Gujarati dakla folk', () => {
+  // Even when prompt includes "punjabi", a grounded modern pop/urban song keeps pop/sub808/pluck rather than sitar/tanpura
+  const blueEyesBase = parsePrompt('honey sighn blue eyes punjabi song', { mixModern: false });
+  const blueEyesMerged = mergeAISpec(blueEyesBase, {
+    title: 'Blue Eyes',
+    isRealWorldSong: true,
+    matchedSongTitle: 'Blue Eyes',
+    matchedArtist: 'Yo Yo Honey Singh',
+    songLanguage: 'Punjabi / Hindi',
+    arrangementAuthenticity: 'modern_song',
+    genre: 'pop',
+    bpm: 98,
+    key: 'Bb',
+    scale: 'minor',
+    bass: 'sub808',
+    chords: 'pluck',
+    lead: 'vocalhum',
+    drums: true,
+    kit: 'electro',
+    exactMelody: [
+      { step: 0, note: 'Bb4', durSteps: 4, vel: 0.9 },
+      { step: 4, note: 'C5', durSteps: 2, vel: 0.85 },
+      { step: 6, note: 'Db5', durSteps: 2, vel: 0.85 },
+      { step: 8, note: 'C5', durSteps: 4, vel: 0.88 },
+    ],
+    exactChords: [
+      { bar: 0, chord: 'Bbm' },
+      { bar: 2, chord: 'Gb' },
+    ],
+  });
+
+  assert.equal(blueEyesMerged.genre, 'pop');
+  assert.equal(blueEyesMerged.bpm, 98);
+  assert.equal(blueEyesMerged.keyPc, 10); // Bb correctly parsed
+  assert.equal(blueEyesMerged.scale, 'minor');
+  assert.equal(blueEyesMerged.patches.bass, 'sub808');
+  assert.equal(blueEyesMerged.patches.chords, 'pluck');
+  assert.equal(blueEyesMerged.matchedSong?.title, 'Blue Eyes');
+  assert.equal(blueEyesMerged.matchedSong?.artist, 'Yo Yo Honey Singh');
+  assert.equal(blueEyesMerged.explicitLayers?.lead, true);
+  assert.equal(blueEyesMerged.explicitLayers?.chords, true);
+
+  const babyMerged = mergeAISpec(parsePrompt('justin bieber baby'), {
+    isRealWorldSong: true,
+    matchedSongTitle: 'Baby',
+    matchedArtist: 'Justin Bieber',
+    arrangementAuthenticity: 'modern_song',
+    genre: 'pop',
+    bpm: 130,
+    key: 'Eb',
+    scale: 'major',
+  });
+  assert.equal(babyMerged.keyPc, 3); // Eb correctly parsed
+
+  const daklaSpec = parsePrompt('gujarati dakla', { mixModern: false });
+  assert.equal(daklaSpec.genre, 'hindustani');
+  assert.equal(daklaSpec.kit, 'damru');
+  assert.equal(daklaSpec.drums, true);
+});
+
+
 

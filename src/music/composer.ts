@@ -455,9 +455,14 @@ export function generateSong(
       : spec.chordBars || (type === 'bridge' ? 2 : rh.pick(style.chordBars));
     const prog = type === 'bridge' || type === 'break' ? bridgeProg : mainProg;
     const numChords = Math.max(1, Math.ceil(bars / cBars));
+    const lastExactChordBar = spec.exactChords?.length
+      ? spec.exactChords[spec.exactChords.length - 1].bar
+      : 0;
+    const exactChordSpanBars =
+      lastExactChordBar <= 1 ? 2 : Math.ceil((lastExactChordBar + 1) / 4) * 4;
     const chords = Array.from({ length: numChords }, (_, i) => {
       if (spec.exactChords?.length) {
-        const targetBar = (cursorBar + i) % (spec.exactChords[spec.exactChords.length - 1].bar + 1);
+        const targetBar = (cursorBar + i) % exactChordSpanBars;
         let ec = spec.exactChords[0];
         for (const cand of spec.exactChords) {
           if (cand.bar <= targetBar) ec = cand;
@@ -591,7 +596,10 @@ export function generateSong(
     };
     sections.forEach((sec, si) => {
       const inc = DRUM_INCLUDE[sec.type];
-      const forceFullDrums = exp.drums === true || spec.kit === 'damru' || Boolean(spec.customDrumPattern);
+      const forceFullDrums =
+        (exp.drums === true && exp.lead === false) ||
+        spec.kit === 'damru' ||
+        Boolean(spec.customDrumPattern);
       const hatMode = inc.hat === 'auto' ? (sec.inten > 0.62 ? 'dense' : 'lite') : inc.hat;
       const base: Record<DrumLaneId, number[]> = {
         kick: spec.drums && (forceFullDrums || inc.kick >= 0.5) ? patVel(ch.kick, stepsPerBar) : zerosBar(stepsPerBar),

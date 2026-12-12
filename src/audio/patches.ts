@@ -467,21 +467,20 @@ export const PATCHES: Record<string, PatchFn> = {
   },
 
   piano(ctx, dst, f, t, dur, v) {
-    // Physical-modeled Acoustic Concert Grand Piano:
-    // 3-string unison choir + stretched inharmonic partials + spruce soundboard resonance + smooth non-jumping damper curve
+    // Crisp Concert Grand Piano: bi-string unison warmth + octave harmonic bloom + clean damper felt decay
     const safeF = clamp(f, 27.5, 4200);
-    const registerNorm = clamp(Math.log2(safeF / 55) / 6, 0, 1); // 0 = bass, 1 = upper treble
-    const maxRing = lerpScalar(5.8, 1.7, registerNorm);
-    const noteDur = Math.max(0.18, dur);
+    const registerNorm = clamp(Math.log2(safeF / 55) / 6, 0, 1);
+    const maxRing = lerpScalar(4.2, 1.5, registerNorm);
+    const noteDur = Math.max(0.16, dur);
     const damperRel = t + noteDur;
-    const dampTime = lerpScalar(0.38, 0.21, registerNorm);
-    const stop = Math.min(t + maxRing + 0.45, damperRel + dampTime + 0.12);
+    const dampTime = lerpScalar(0.32, 0.18, registerNorm);
+    const stop = Math.min(t + maxRing + 0.35, damperRel + dampTime + 0.1);
 
-    const peakGain = clamp(v * 0.52, 0.05, 0.62);
+    const peakGain = clamp(v * 0.42, 0.04, 0.48);
     const strikeEndGain = peakGain * 0.72;
-    const afterStrike = t + Math.min(noteDur * 0.55, lerpScalar(0.34, 0.15, registerNorm));
+    const afterStrike = t + Math.min(noteDur * 0.5, lerpScalar(0.28, 0.14, registerNorm));
     const heldDecay = Math.min(damperRel, t + maxRing);
-    const decayTau = lerpScalar(3.6, 1.05, registerNorm);
+    const decayTau = lerpScalar(3.0, 0.95, registerNorm);
     const heldRatio =
       heldDecay > afterStrike + 0.01
         ? clamp(Math.exp(-(heldDecay - afterStrike) / decayTau), 0.1, 0.96)
@@ -490,110 +489,49 @@ export const PATCHES: Record<string, PatchFn> = {
 
     const out = ctx.createGain();
     out.gain.setValueAtTime(0.0001, t);
-    out.gain.linearRampToValueAtTime(peakGain, t + 0.0035);
+    out.gain.linearRampToValueAtTime(peakGain, t + 0.004);
     out.gain.exponentialRampToValueAtTime(strikeEndGain, afterStrike);
     if (heldDecay > afterStrike + 0.015) {
       out.gain.exponentialRampToValueAtTime(levelAtRel, heldDecay);
     }
-    // Smooth damper felt contact (continuous curve from actual held level, zero step jump!)
     out.gain.setTargetAtTime(0.0001, damperRel, dampTime * 0.34);
     out.gain.linearRampToValueAtTime(0, stop - 0.015);
 
-    // Spruce soundboard body warmth + bridge focus + velocity brightness sweep
-    const bodyEQ = biq(ctx, 'peaking', 225, 0.72);
-    bodyEQ.gain.value = 2.8;
-    const bridgeEQ = biq(ctx, 'peaking', 1120, 0.85);
-    bridgeEQ.gain.value = 1.2;
-    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (4.6 + v * 6.8) + 800, 980, 11500), 0.52);
-    toneLP.frequency.setValueAtTime(clamp(safeF * (5.6 + v * 7.5) + 920, 1150, 13000), t);
+    const bodyEQ = biq(ctx, 'peaking', 235, 0.75);
+    bodyEQ.gain.value = 2.0;
+    const toneLP = biq(ctx, 'lowpass', clamp(safeF * (4.5 + v * 5.8) + 750, 950, 9500), 0.52);
+    toneLP.frequency.setValueAtTime(clamp(safeF * (5.2 + v * 6.5) + 900, 1100, 11000), t);
     toneLP.frequency.exponentialRampToValueAtTime(
-      clamp(safeF * 2.5 + 460, 500, 3900),
-      Math.min(stop - 0.02, t + lerpScalar(1.6, 0.52, registerNorm))
+      clamp(safeF * 2.4 + 420, 480, 3400),
+      Math.min(stop - 0.02, t + lerpScalar(1.3, 0.48, registerNorm))
     );
 
-    bodyEQ.connect(bridgeEQ);
-    bridgeEQ.connect(toneLP);
-    toneLP.connect(out);
+    const pianoWave = getWarmWave(ctx, 'piano', safeF);
+    const spread = registerNorm < 0.25 ? 0.55 : 0.95;
+    makeOsc(ctx, pianoWave, safeF, t, stop, -spread).connect(gainNode(ctx, 0.42)).connect(bodyEQ);
+    makeOsc(ctx, pianoWave, safeF, t, stop, spread).connect(gainNode(ctx, 0.42)).connect(bodyEQ);
 
-    if ('createStereoPanner' in ctx) {
-      const panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(clamp((registerNorm - 0.44) * 0.46, -0.34, 0.34), t);
-      out.connect(panner);
-      panner.connect(dst);
-    } else {
-      out.connect(dst);
+    // Clean warm octave fundamental bloom
+    if (safeF * 2 < 6500) {
+      const octGain = gainNode(ctx, lerpScalar(0.2, 0.09, registerNorm) * (0.7 + v * 0.3));
+      makeOsc(ctx, 'sine', safeF * 2, t, Math.min(stop, t + maxRing * 0.65)).connect(octGain).connect(bodyEQ);
     }
 
-    // Inharmonicity B (higher strings are stiffer -> stretched overtones)
-    const B = 0.00011 + registerNorm * 0.00035;
-    const partials: [number, number, number][] = [
-      [1, 0.58, 1.0],
-      [2, lerpScalar(0.39, 0.25, registerNorm), 0.74],
-      [3, lerpScalar(0.22, 0.12, registerNorm) * (0.65 + v * 0.48), 0.48],
-      [4, lerpScalar(0.12, 0.05, registerNorm) * (0.5 + v * 0.62), 0.3],
-      [5, lerpScalar(0.06, 0.02, registerNorm) * v, 0.17],
-      [6, lerpScalar(0.03, 0.01, registerNorm) * v, 0.1],
-    ];
-
-    partials.forEach(([n, amp, decayFactor]) => {
-      const stretchedFreq = safeF * n * Math.sqrt(1 + B * n * n);
-      if (stretchedFreq > ctx.sampleRate * 0.42) return;
-      const pg = ctx.createGain();
-      const pDur = Math.min(stop - t - 0.02, Math.max(0.1, maxRing * decayFactor));
-      pg.gain.setValueAtTime(amp, t);
-      pg.gain.exponentialRampToValueAtTime(0.0002, t + pDur);
-      if (n === 1) {
-        // Real tri-string unison choir on middle/upper register; tight bi-string on low bass
-        const spread = registerNorm < 0.22 ? 0.7 : 1.35;
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop, -spread).connect(gainNode(ctx, 0.36)).connect(pg);
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop, 0).connect(gainNode(ctx, 0.42)).connect(pg);
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop, spread).connect(gainNode(ctx, 0.36)).connect(pg);
-      } else if (n === 2) {
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop, -0.9).connect(gainNode(ctx, 0.54)).connect(pg);
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop, 0.9).connect(gainNode(ctx, 0.54)).connect(pg);
-      } else {
-        makeOsc(ctx, 'sine', stretchedFreq, t, stop).connect(pg);
-      }
-      pg.connect(bodyEQ);
-    });
-
-    // Duplex / sympathetic soundboard octave glow
-    if (safeF * 2 < 5200 && maxRing > 1.2) {
-      const sym = makeOsc(ctx, 'sine', safeF * 2, t, stop, 0.4);
-      const sg = ctx.createGain();
-      sg.gain.setValueAtTime(0.0001, t);
-      sg.gain.linearRampToValueAtTime(v * 0.032, t + 0.055);
-      sg.gain.exponentialRampToValueAtTime(0.0001, stop - 0.02);
-      sym.connect(sg);
-      sg.connect(bodyEQ);
-    }
-
-    // Soft wool-felt hammer attack (zero click/buzz)
-    const hammer = noiseSrc(ctx, t, 0.026, true);
-    const hbp = biq(ctx, 'bandpass', clamp(480 + safeF * 0.95 + v * 620, 440, 2200), 1.05);
+    // Subtle wool-felt hammer attack
+    const hammer = noiseSrc(ctx, t, 0.022, true);
+    const hbp = biq(ctx, 'bandpass', clamp(460 + safeF * 0.85 + v * 520, 420, 2100), 1.0);
     const hg = ctx.createGain();
     hg.gain.setValueAtTime(0.0001, t);
-    hg.gain.linearRampToValueAtTime(v * 0.075, t + 0.003);
-    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.017);
-    hg.gain.linearRampToValueAtTime(0, t + 0.023);
+    hg.gain.linearRampToValueAtTime(v * 0.055, t + 0.003);
+    hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.015);
+    hg.gain.linearRampToValueAtTime(0, t + 0.02);
     hammer.connect(hbp);
     hbp.connect(hg);
     hg.connect(out);
 
-    // Subtle wooden keybed knock
-    const thump = ctx.createOscillator();
-    thump.type = 'sine';
-    thump.frequency.setValueAtTime(clamp(150 + safeF * 0.12, 118, 280), t);
-    thump.frequency.exponentialRampToValueAtTime(76, t + 0.02);
-    const tg = ctx.createGain();
-    tg.gain.setValueAtTime(0.0001, t);
-    tg.gain.linearRampToValueAtTime(v * 0.05, t + 0.0025);
-    tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.024);
-    tg.gain.linearRampToValueAtTime(0, t + 0.028);
-    thump.connect(tg);
-    tg.connect(dst);
-    thump.start(t);
-    thump.stop(t + 0.034);
+    bodyEQ.connect(toneLP);
+    toneLP.connect(out);
+    out.connect(dst);
   },
 
   epiano(ctx, dst, f, t, dur, v) {
@@ -1108,10 +1046,10 @@ export const PATCHES: Record<string, PatchFn> = {
   supersaw(ctx, dst, f, t, dur, v) {
     const saw = getWarmWave(ctx, 'warmSaw', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, 0.02, 0.14, 0.84, 0.24, v * 0.25);
+    const stop = adsr(g, t, dur, 0.02, 0.14, 0.84, 0.24, v * 0.22);
     const lp = biq(ctx, 'lowpass', 3600, 0.55);
-    [-14, -7, 0, 7, 14].forEach((d) => {
-      makeOsc(ctx, saw, f, t, stop, d).connect(gainNode(ctx, 0.18)).connect(lp);
+    [-10, 0, 10].forEach((d) => {
+      makeOsc(ctx, saw, f, t, stop, d).connect(gainNode(ctx, 0.26)).connect(lp);
     });
     lp.connect(g);
     g.connect(dst);
@@ -1656,23 +1594,20 @@ export const PATCHES: Record<string, PatchFn> = {
   choir(ctx, dst, f, t, dur, v) {
     const saw = getWarmWave(ctx, 'warmSaw', f);
     const g = ctx.createGain();
-    const stop = adsr(g, t, dur, clamp(dur * 0.36, 0.16, 0.9), 0.24, 0.88, 0.9, v * 0.38);
+    const stop = adsr(g, t, dur, clamp(dur * 0.36, 0.16, 0.85), 0.24, 0.86, 0.8, v * 0.32);
     const mix = ctx.createGain();
-    const os = [-7, 7].map((d) => {
+    const os = [-6, 6].map((d) => {
       const o = makeOsc(ctx, saw, f, t, stop, d);
       o.connect(gainNode(ctx, 0.24)).connect(mix);
       return o;
     });
     const f1 = makeOsc(ctx, 'sine', f, t, stop);
     f1.connect(gainNode(ctx, 0.46)).connect(mix);
-    const f2 = makeOsc(ctx, 'triangle', f, t, stop, 3);
-    f2.connect(gainNode(ctx, 0.26)).connect(mix);
-    vibrato(ctx, [...os, f1, f2], t, stop, 4.8, 8.5, 0.38);
+    vibrato(ctx, [...os, f1], t, stop, 4.8, 7.5, 0.38);
     const lp = biq(ctx, 'lowpass', 1650, 0.55);
     formantBank(ctx, mix, lp, [
-      [440, 2.5, 0.46],
-      [900, 2.8, 0.26],
-      [2050, 3.0, 0.06],
+      [440, 2.5, 0.48],
+      [900, 2.8, 0.28],
     ]);
     lp.connect(g);
     g.connect(dst);
@@ -1829,22 +1764,20 @@ export const PATCHES: Record<string, PatchFn> = {
     g.connect(dst);
   },
 
-  tanpura(ctx, dst, f, t, _dur, v) {
-    // Classic Miraj Tanpura with cotton thread Jiva / Jawari harmonic swell
-    const len = 4.4;
+  tanpura(ctx, dst, f, t, dur, v) {
+    // Classic Miraj Tanpura with cotton thread Jiva / Jawari harmonic swell (capped decay to avoid drone stacking)
+    const len = clamp(dur + 0.55, 0.95, 2.0);
     const stop = t + len + 0.08;
     const jawari = getWarmWave(ctx, 'jawari', f);
-    const lp = biq(ctx, 'lowpass', 1850, 1.2);
+    const lp = biq(ctx, 'lowpass', 1750, 1.1);
     lp.frequency.setValueAtTime(f * 1.4, t);
-    lp.frequency.exponentialRampToValueAtTime(clamp(f * 8.5, 1100, 4200), t + 0.78);
-    lp.frequency.setTargetAtTime(clamp(f * 3.8, 650, 2200), t + 1.05, 1.2);
-    [-2.5, 2.8].forEach((d) => {
-      makeOsc(ctx, jawari, f, t, stop, d).connect(gainNode(ctx, 0.28)).connect(lp);
-    });
-    makeOsc(ctx, 'sine', f, t, stop).connect(gainNode(ctx, 0.22)).connect(lp);
+    lp.frequency.exponentialRampToValueAtTime(clamp(f * 7.2, 950, 3400), t + 0.55);
+    lp.frequency.setTargetAtTime(clamp(f * 3.4, 620, 1900), t + 0.8, 0.8);
+    makeOsc(ctx, jawari, f, t, stop, -1.8).connect(gainNode(ctx, 0.28)).connect(lp);
+    makeOsc(ctx, 'sine', f, t, stop, 1.5).connect(gainNode(ctx, 0.30)).connect(lp);
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(v * 0.34, t + 0.028);
+    g.gain.linearRampToValueAtTime(v * 0.24, t + 0.028);
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     g.gain.linearRampToValueAtTime(0, t + len + 0.04);
     lp.connect(g);

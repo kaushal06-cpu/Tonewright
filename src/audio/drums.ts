@@ -518,8 +518,102 @@ function indianStroke(
     return;
   }
 
-  const isDeep = kitName === 'dhol' || kitName === 'pakhawaj';
-  const pitchMul = isDeep ? 0.78 : kitName === 'mridangam' ? 0.92 : 1;
+  // Authentic Punjabi & Folk Dhol: deep wooden-barrel buffalo-skin Dagga (left) + razor-crisp bamboo-cane Tilli (right)
+  if (kitName === 'dhol') {
+    const barrelHit = (f1: number, f0: number, dec: number, gain: number, punchHz: number, slapHz: number) => {
+      // Deep skin boom (dagga membrane)
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f1, t);
+      o.frequency.exponentialRampToValueAtTime(f0, t + 0.055);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(gain, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.00015, t + dec);
+      g.gain.linearRampToValueAtTime(0, t + dec + 0.02);
+      o.connect(g).connect(dst);
+      o.start(t);
+      o.stop(t + dec + 0.035);
+
+      // Mango-wood barrel chest resonance
+      const shell = ctx.createOscillator();
+      shell.type = 'triangle';
+      shell.frequency.setValueAtTime(punchHz * 1.35, t);
+      shell.frequency.exponentialRampToValueAtTime(punchHz, t + 0.045);
+      const sLp = biq(ctx, 'lowpass', punchHz * 2.4, 0.85);
+      const sg = ctx.createGain();
+      sg.gain.setValueAtTime(0.0001, t);
+      sg.gain.linearRampToValueAtTime(gain * 0.38, t + 0.003);
+      sg.gain.exponentialRampToValueAtTime(0.0001, t + Math.min(0.18, dec * 0.55));
+      shell.connect(sLp).connect(sg).connect(dst);
+      shell.start(t);
+      shell.stop(t + Math.min(0.2, dec * 0.6));
+
+      // Khundi wooden stick knock transient
+      const n = noiseSrc(ctx, t, 0.028, true);
+      const bp = biq(ctx, 'bandpass', slapHz, 1.4);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, t);
+      ng.gain.linearRampToValueAtTime(gain * 0.34, t + 0.002);
+      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.02);
+      n.connect(bp).connect(ng).connect(dst);
+    };
+
+    const tilliWhip = (when: number, pitch: number, dec: number, gain: number) => {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(pitch * 1.45, when);
+      o.frequency.exponentialRampToValueAtTime(pitch, when + 0.024);
+      const bpBody = biq(ctx, 'peaking', pitch * 1.6, 1.3);
+      bpBody.gain.value = 3.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(gain * 0.72, when + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.00015, when + dec);
+      o.connect(bpBody).connect(g).connect(dst);
+      o.start(when);
+      o.stop(when + dec + 0.025);
+
+      // Sharp flexible bamboo cane slap on goatskin
+      const n = noiseSrc(ctx, when, 0.038, true);
+      const hp = biq(ctx, 'highpass', 950, 0.7);
+      const bp = biq(ctx, 'bandpass', 2250, 1.6);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, when);
+      ng.gain.linearRampToValueAtTime(gain * 0.62, when + 0.0018);
+      ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.032);
+      n.connect(hp).connect(bp).connect(ng).connect(dst);
+    };
+
+    if (lane === 'kick') {
+      // Heavy Dagga bass thump (khundi mallet stroke)
+      barrelHit(154, 58, 0.42, v * 0.78, 128, 720);
+    } else if (lane === 'snare') {
+      // Resonant Dagga + whip Tilli unison accent (Dha!)
+      barrelHit(142, 62, 0.3, v * 0.46, 124, 780);
+      tilliWhip(t, 365, 0.14, v * 0.68);
+    } else if (lane === 'clap') {
+      // Signature Bhangra double tilli snap (Ta-Ka)
+      tilliWhip(t, 440, 0.095, v * 0.62);
+      tilliWhip(t + 0.028, 490, 0.085, v * 0.48);
+    } else if (lane === 'hat') {
+      // Steady tilli rim / bamboo stick click
+      tilliWhip(t, 640, 0.055, v * 0.42);
+    } else if (lane === 'ohat') {
+      // Open barrel overtone + bright tilli ring
+      barrelHit(168, 74, 0.28, v * 0.48, 150, 1100);
+      tilliWhip(t, 415, 0.16, v * 0.44);
+    } else {
+      // Festive Punjabi dhol triplet chhaal stick roll
+      tilliWhip(t, 430, 0.075, v * 0.42);
+      tilliWhip(t + 0.036, 480, 0.075, v * 0.52);
+      tilliWhip(t + 0.072, 540, 0.095, v * 0.64);
+    }
+    return;
+  }
+
+  const isDeep = kitName === 'pakhawaj';
+  const pitchMul = isDeep ? 0.8 : kitName === 'mridangam' ? 0.92 : kitName === 'dholak' ? 1.06 : 1;
 
   if (lane === 'kick') {
     mkMembrane(150 * pitchMul, 74 * pitchMul, isDeep ? 0.42 : 0.32, v * 0.64, 1.54, 950);

@@ -4,6 +4,7 @@ import {
   ClipboardPaste,
   Download,
   FileText,
+  Library,
   Moon,
   Music2,
   Pause,
@@ -174,7 +175,7 @@ export default function App() {
   );
 
   // UI Workspace State
-  const [mobileTab, setMobileTab] = useState<'compose' | 'play' | 'keys' | 'mix'>('compose');
+  const [mobileTab, setMobileTab] = useState<'compose' | 'play' | 'keys' | 'mix' | 'library'>('compose');
   const [activeTab, setActiveTab] = useState<'arrangement' | 'pianoroll' | 'beatlab' | 'sheet'>('arrangement');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [pastedNotesText, setPastedNotesText] = useState('');
@@ -458,16 +459,32 @@ export default function App() {
   }, []);
 
   const handleSeek = useCallback((step: number) => {
-    Engine.seek(snapshotRef.current, step);
-    playheadRef.current = step;
+    const stepsPerBar = song.stepsPerBar || 16;
+    const maxStep = Math.max(0, song.T - 1);
+    const absStep = clamp(Math.round(step), 0, maxStep);
+    Engine.seek(snapshotRef.current, absStep);
+    playheadRef.current = absStep;
+    setCurAbsStep(absStep);
     const totalS = songDurationSeconds(song.bars, spec.bpm, spec.timeSignature);
-    const targetSec = (step / Math.max(1, song.T)) * totalS;
+    const targetSec = (absStep / Math.max(1, song.T)) * totalS;
     setCurTimeSec(targetSec);
+    const sec =
+      song.sections.find((s) => absStep >= s.start * stepsPerBar && absStep < (s.start + s.bars) * stepsPerBar) ||
+      song.sections[song.sections.length - 1] ||
+      song.sections[0];
+    if (sec) {
+      setCurSectionIdx(sec.idx);
+      const localBar = Math.floor(absStep / stepsPerBar) - sec.start;
+      const cIdx = sec.chords.length
+        ? Math.floor(Math.max(0, localBar) / (sec.chordStepBars || spec.chordBars || 1)) % sec.chords.length
+        : 0;
+      setCurChordIdx(cIdx);
+    }
     const vid = videoPreviewRef.current;
     if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
       vid.currentTime = targetSec % vid.duration;
     }
-  }, [song.bars, song.T, spec.bpm, spec.timeSignature]);
+  }, [song.bars, song.T, song.sections, song.stepsPerBar, spec.bpm, spec.timeSignature, spec.chordBars]);
 
   const runMediaScoring = useCallback(
     async (prepared: PreparedMediaPayload) => {
@@ -500,20 +517,29 @@ export default function App() {
 
       if (prepared.decodedAudio?.hasAudio && prepared.decodedAudio.notes.length > 0) {
         const da = prepared.decodedAudio;
+        const ap = da.audioProfile;
+        const cleanFileTitle = prepared.fileName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 42);
         basePrompt = `Decoded musical arrangement from "${prepared.fileName}" at ${da.bpm} BPM in ${NOTE_NAMES[da.keyPc]} ${SCALE_LABEL[da.scale]} (${da.notes.length} exact decoded notes)`;
         localFallbackSpec = normalizeSpec({
           ...localFallbackSpec,
           prompt: basePrompt,
-          title: prepared.fileName.replace(/\.[^.]+$/, '').slice(0, 42) || 'Decoded Track',
-          notes: `Exact note-by-note transcription (${da.notes.length} notes) extracted from uploaded ${prepared.kind}.`,
+          title: cleanFileTitle || ap?.title || 'Decoded Track',
+          notes: ap?.summary || `Exact note-by-note transcription (${da.notes.length} notes) extracted from uploaded ${prepared.kind}.`,
+          genre: ap?.genre || localFallbackSpec.genre,
+          kit: ap?.kit || '',
+          drums: ap?.drums ?? true,
           bpm: da.bpm,
           keyPc: da.keyPc,
           scale: da.scale,
           bars: da.bars,
+          energy: ap?.energy ?? localFallbackSpec.energy,
+          brightness: ap?.brightness ?? 0.68,
+          space: ap?.space ?? 0.4,
+          texture: 'none',
           warmth: 0.14,
           exactMelody: da.notes,
           exactChords: da.exactChords,
-          patches: {
+          patches: ap?.patches || {
             lead: 'piano',
             chords: 'piano',
             pad: 'strings',
@@ -552,7 +578,7 @@ export default function App() {
           brightness: vd.brightness,
           space: vd.space,
           drums: vd.drums,
-          warmth: 0.16,
+          warmth: 0.14,
           bars: autoBars,
           patches: vd.patches,
         });
@@ -566,10 +592,10 @@ export default function App() {
 
       let nextSpec = localFallbackSpec;
       let summaryText =
-        prepared.visualDirection?.sceneSummary ||
-        (prepared.decodedAudio?.hasAudio
-          ? `Decoded ${formatDecodedNotesSummary(prepared.decodedAudio)} cleanly from uploaded ${prepared.kind}.`
-          : basePrompt);
+        prepared.decodedAudio?.hasAudio
+          ? (prepared.decodedAudio.audioProfile?.summary ||
+              `Decoded ${formatDecodedNotesSummary(prepared.decodedAudio)} cleanly from uploaded ${prepared.kind}.`)
+          : prepared.visualDirection?.sceneSummary || basePrompt;
       let detectedBadge =
         prepared.kind === 'image'
           ? 'Photo Scene Scan'
@@ -579,9 +605,13 @@ export default function App() {
 
       if (useGemini) {
         try {
-          const dspSummary = prepared.decodedAudio?.hasAudio
-            ? `${formatDecodedNotesSummary(prepared.decodedAudio)}\nDecoded notes preview: ${prepared.decodedAudio.notationText.slice(0, 700)}`
+          const audioTele = prepared.decodedAudio?.hasAudio
+            ? `${formatDecodedNotesSummary(prepared.decodedAudio)}${prepared.decodedAudio.audioProfile ? `\nTimbre telemetry: brightness=${prepared.decodedAudio.audioProfile.spectralBrightness}, bassWeight=${prepared.decodedAudio.audioProfile.bassWeight}, percussiveness=${prepared.decodedAudio.audioProfile.percussiveness}, suggested=${prepared.decodedAudio.audioProfile.genre}` : ''}\nDecoded notes preview: ${prepared.decodedAudio.notationText.slice(0, 700)}`
             : '';
+          const visualTele = prepared.visualStats
+            ? `Visual telemetry: luminance=${prepared.visualStats.avgLuminance.toFixed(2)}, contrast=${prepared.visualStats.contrast.toFixed(2)}, saturation=${prepared.visualStats.saturation.toFixed(2)}, warm=${prepared.visualStats.warmRatio.toFixed(2)}, cool=${prepared.visualStats.coolRatio.toFixed(2)}, green=${prepared.visualStats.greenRatio.toFixed(2)}, motion=${prepared.visualStats.motionScore.toFixed(2)}, centerFocus=${(prepared.visualStats.centerEdgeDensity ?? 0).toFixed(2)}/${(prepared.visualStats.peripheryEdgeDensity ?? 0).toFixed(2)}`
+            : '';
+          const dspSummary = [audioTele, visualTele].filter(Boolean).join('\n');
 
           const resp = await fetch('/api/analyze-media', {
             method: 'POST',
@@ -746,7 +776,7 @@ export default function App() {
       setComposing(true);
       setStatusMsg({
         text: useGemini
-          ? 'Composing a bespoke multi-track arrangement for your prompt...'
+          ? 'Searching web for song lyrics, key, chords & exact melody notes...'
           : 'Generating arrangement from local music engine...',
         isErr: false,
       });
@@ -773,6 +803,7 @@ export default function App() {
           });
           const data = (await resp.json()) as {
             plan?: RawAIPlan | null;
+            sources?: { title: string; url: string }[];
             fallback?: boolean;
             warning?: string;
             error?: string;
@@ -782,6 +813,19 @@ export default function App() {
           }
           if (data.plan) {
             nextSpec = mergeAISpec(nextSpec, data.plan);
+            if (Array.isArray(data.sources) && data.sources.length > 0 && nextSpec.matchedSong) {
+              nextSpec = {
+                ...nextSpec,
+                matchedSong: {
+                  ...nextSpec.matchedSong,
+                  sources: data.sources,
+                },
+              };
+            }
+            if (nextSpec.exactMelody && nextSpec.exactMelody.length > 0) {
+              const formatted = formatNotesToString(nextSpec.exactMelody, 2);
+              if (formatted) setPastedNotesText(formatted);
+            }
             setSourceKind('ai');
             setStatusMsg({ text: '', isErr: false });
           } else {
@@ -1497,21 +1541,41 @@ export default function App() {
   const meterBeat = Math.floor((curAbsStep % spb) / beatDiv) + 1;
   const meterSub = (curAbsStep % beatDiv) + 1;
 
-  const switchMobileTab = (next: 'compose' | 'play' | 'keys' | 'mix') => {
+  const switchMobileTab = (next: 'compose' | 'play' | 'keys' | 'mix' | 'library') => {
     setMobileTab(next);
-    if (next === 'keys') setKeyboardOpen(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (next === 'keys') {
+      setKeyboardOpen(true);
+      window.requestAnimationFrame(() => {
+        const target =
+          document.getElementById('keys-panel') || document.getElementById('workspace-section');
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
+    const idMap: Record<Exclude<typeof next, 'keys'>, string> = {
+      compose: 'compose-section',
+      play: 'player-section',
+      mix: 'studio-section',
+      library: 'library-section',
+    };
+    const el = document.getElementById(idMap[next]);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   return (
-    <div className="min-h-screen bg-[var(--tw-bg)] text-[var(--tw-fg)]">
-      {/* Strict 1-Row 3-Zone Top Bar */}
+    <div className="min-h-dvh bg-[var(--tw-bg)] text-[var(--tw-fg)]">
+      {/* Strict 1-Row 3-Zone Top Bar + Sticky Mobile Quick-Jump Strip (Exact Preview Parity) */}
       <header className="sticky md:static top-0 z-30 border-b border-[var(--tw-line)] bg-[var(--tw-panel)]/95 md:bg-[var(--tw-panel)] backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Brand wordmark only */}
           <a
             href="#compose-section"
-            onClick={() => setMobileTab('compose')}
+            onClick={(e) => {
+              e.preventDefault();
+              switchMobileTab('compose');
+            }}
             className="inline-flex items-center gap-2 font-display text-lg md:text-xl font-extrabold tracking-tight text-[var(--tw-fg)] whitespace-nowrap shrink-0"
           >
             <svg width="24" height="24" viewBox="0 0 34 34" fill="none" aria-hidden="true" className="text-[var(--tw-accent)]">
@@ -1540,7 +1604,7 @@ export default function App() {
             </a>
           </nav>
 
-          {/* Zone 3: Quick Mobile Transport + Primary Export Action */}
+        {/* Zone 3: Quick Mobile Transport + Primary Export Action */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -1566,12 +1630,12 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 pt-3 sm:pt-5 pb-20 md:pb-6 space-y-4 sm:space-y-5">
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 pt-3 sm:pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 space-y-4 sm:space-y-5">
         {/* Prompt Composer Panel */}
         <section
           id="compose-section"
           aria-label="Prompt Composer"
-          className={`${mobileTab === 'compose' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
+          className="scroll-mt-16 md:scroll-mt-6 rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="prompt-box" className="font-mono-tab text-[11px] uppercase tracking-wider text-[var(--tw-muted)]">
@@ -1865,8 +1929,9 @@ export default function App() {
 
         {/* Active Track Player & Visualizer */}
         <section
+          id="player-section"
           aria-label="Player"
-          className={`${mobileTab === 'play' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
+          className="scroll-mt-16 md:scroll-mt-6 rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4"
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5 min-w-0 max-w-3xl">
@@ -1902,6 +1967,34 @@ export default function App() {
               </h1>
 
               <p className="text-sm text-[var(--tw-fg2)] leading-relaxed">{spec.notes}</p>
+              {spec.matchedSong && (
+                <div
+                  data-testid="matched-song-info"
+                  className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--tw-muted)]"
+                >
+                  <span className="text-[var(--tw-accent)] font-semibold">
+                    Matched Song: {spec.matchedSong.title}
+                    {spec.matchedSong.artist ? ` — ${spec.matchedSong.artist}` : ''}
+                  </span>
+                  {spec.matchedSong.language && <span>· {spec.matchedSong.language}</span>}
+                  {spec.matchedSong.sources && spec.matchedSong.sources.length > 0 && (
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      · Sources:{' '}
+                      {spec.matchedSong.sources.slice(0, 3).map((src, idx) => (
+                        <a
+                          key={`${src.url}-${idx}`}
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline decoration-[var(--tw-line2)] hover:text-[var(--tw-fg)] truncate max-w-[180px]"
+                        >
+                          {src.title || 'Reference'}
+                        </a>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -1943,6 +2036,57 @@ export default function App() {
 
           <div className="rounded-xl border border-[var(--tw-line)] bg-[var(--tw-bg)] p-2">
             <VisualizerCanvas mode={vizMode} playing={playing} />
+          </div>
+
+          {/* Interactive Music Timeline Scrubber + Section Jump Bar */}
+          <div data-testid="player-timeline" className="rounded-xl border border-[var(--tw-line)] bg-[var(--tw-panel2)]/70 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 font-mono-tab text-[11px]">
+              <span className="text-[var(--tw-fg)] font-semibold">{fmtTime(curTimeSec)}</span>
+              <span className="text-[var(--tw-muted)] truncate">
+                {currentSec.name} · Bar {String(meterBar).padStart(2, '0')}/{song.bars}
+              </span>
+              <span className="text-[var(--tw-muted)]">{fmtTime(totalSec)}</span>
+            </div>
+
+            <input
+              type="range"
+              aria-label="Jump to any point on the music timeline"
+              data-testid="player-timeline-slider"
+              min={0}
+              max={Math.max(1, song.T - 1)}
+              step={1}
+              value={Math.min(Math.max(0, song.T - 1), Math.round(curAbsStep))}
+              onChange={(e) => handleSeek(Number(e.target.value))}
+              style={{
+                background: `linear-gradient(to right, var(--tw-accent) ${(Math.min(curAbsStep, Math.max(1, song.T - 1)) / Math.max(1, song.T - 1)) * 100}%, var(--tw-line2) ${(Math.min(curAbsStep, Math.max(1, song.T - 1)) / Math.max(1, song.T - 1)) * 100}%)`,
+              }}
+              className="w-full h-2.5 rounded-full appearance-none cursor-pointer accent-[var(--tw-accent)] touch-pan-y"
+            />
+
+            {song.sections.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="Jump to song section">
+                {song.sections.map((sec) => {
+                  const active = sec.idx === curSectionIdx;
+                  const secStartSec = (sec.start / Math.max(1, song.bars)) * totalSec;
+                  return (
+                    <button
+                      key={`${sec.idx}-${sec.type}`}
+                      type="button"
+                      data-testid={`timeline-sec-${sec.idx}`}
+                      onClick={() => handleSeek(sec.start * spb)}
+                      className={`shrink-0 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[var(--tw-accent-soft)] border-[var(--tw-accent)] text-[var(--tw-accent)] font-semibold'
+                          : 'bg-[var(--tw-bg)]/80 border-[var(--tw-line)] text-[var(--tw-fg2)] hover:border-[var(--tw-accent)] hover:text-[var(--tw-fg)]'
+                      }`}
+                    >
+                      <span>{sec.name}</span>
+                      <span className="font-mono-tab text-[10px] opacity-75 ml-1.5">{fmtTime(secStartSec)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2138,9 +2282,9 @@ export default function App() {
           ref={workspaceSectionRef}
           id="workspace-section"
           aria-label="DAW Workspace"
-          className={`${mobileTab === 'play' || mobileTab === 'keys' ? 'block' : 'hidden'} md:block rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4`}
+          className="scroll-mt-16 md:scroll-mt-6 rounded-2xl border border-[var(--tw-line)] bg-[var(--tw-panel)] p-4 sm:p-5 md:p-6 space-y-4"
         >
-          <div className={`${mobileTab === 'keys' ? 'hidden md:flex' : 'flex'} flex-wrap items-center justify-between gap-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="tablist"
               aria-label="Workspace mode"
@@ -2191,7 +2335,7 @@ export default function App() {
           </div>
 
           {keyboardOpen && (
-            <div className={`${mobileTab === 'play' ? 'hidden md:block' : 'block'}`}>
+            <div id="keys-panel" className="scroll-mt-16 md:scroll-mt-6">
               <ComposerKeyboardPanel
                 spec={spec}
                 activeTrack={pianoRollTrack}
@@ -2229,7 +2373,7 @@ export default function App() {
             </div>
           )}
 
-          <div className={`${mobileTab === 'keys' ? 'hidden md:block' : 'block'}`}>
+          <div>
           {activeTab === 'arrangement' && (
             <ArrangementPanel
               song={song}
@@ -2322,7 +2466,7 @@ export default function App() {
         </section>
 
         {/* Studio & Mastering Console + Library */}
-        <div className={`${mobileTab === 'mix' ? 'block' : 'hidden'} md:block space-y-4 sm:space-y-5`}>
+        <div className="space-y-4 sm:space-y-5">
           <StudioRackPanel
             spec={spec}
             master={master}
@@ -2398,18 +2542,19 @@ export default function App() {
         </p>
       </main>
 
-      {/* Fixed Mobile Bottom Thumb Navigation (Zero Long-Scroll Phone UX) */}
+      {/* Mobile Fixed Bottom Thumb Dock: Easy one-handed navigation while keeping full desktop parity */}
       <nav
-        aria-label="Mobile studio sections"
+        aria-label="Quick section jump"
         data-testid="mobile-bottom-nav"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-[var(--tw-line)] bg-[var(--tw-panel)]/95 backdrop-blur-md grid grid-cols-4"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[var(--tw-line)] bg-[var(--tw-panel)]/95 backdrop-blur-md grid grid-cols-5 gap-1 px-1.5 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.3)]"
       >
         {(
           [
             { id: 'compose', label: 'Compose', Icon: ComposeBatonIcon },
-            { id: 'play', label: 'Studio', Icon: Music2 },
+            { id: 'play', label: 'Player', Icon: Music2 },
             { id: 'keys', label: 'Keys', Icon: Piano },
-            { id: 'mix', label: 'Mix & Save', Icon: SlidersHorizontal },
+            { id: 'mix', label: 'Rack', Icon: SlidersHorizontal },
+            { id: 'library', label: 'Save', Icon: Library },
           ] as const
         ).map(({ id, label, Icon }) => {
           const active = mobileTab === id;
@@ -2420,11 +2565,13 @@ export default function App() {
               data-testid={`mobile-nav-${id}`}
               aria-current={active ? 'page' : undefined}
               onClick={() => switchMobileTab(id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                active ? 'text-[var(--tw-accent)]' : 'text-[var(--tw-muted)] hover:text-[var(--tw-fg)]'
+              className={`flex flex-col items-center justify-center gap-0.5 h-12 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-[var(--tw-accent-soft)] text-[var(--tw-accent)]'
+                  : 'text-[var(--tw-fg2)] hover:text-[var(--tw-fg)]'
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-4 h-4 shrink-0" />
               <span>{label}</span>
             </button>
           );
@@ -2435,7 +2582,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-16 md:bottom-4 right-4 max-w-[calc(100vw-2rem)] z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
+          className="pointer-events-none fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-4 right-4 max-w-[calc(100vw-2rem)] z-50 px-4 py-2.5 rounded-xl bg-[var(--tw-fg)] text-[var(--tw-bg)] text-xs font-bold shadow-lg"
         >
           {toastMsg}
         </div>

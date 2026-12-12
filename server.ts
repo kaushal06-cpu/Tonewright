@@ -31,12 +31,12 @@ function isTransientAiError(err: unknown): boolean {
   return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|timeout/i.test(msg);
 }
 
-async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetries = 1): Promise<T> {
+async function withGeminiRetry<T>(task: (attempt: number) => Promise<T>, maxRetries = 1, timeoutMs = 30000): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini request timeout')), 24000)
+        setTimeout(() => reject(new Error('Gemini request timeout')), timeoutMs)
       );
       return await Promise.race([task(attempt), timeoutPromise]);
     } catch (err) {
@@ -252,7 +252,27 @@ const COMPOSE_SCHEMA = {
     },
     lyricConcept: {
       type: Type.STRING,
-      description: 'Brief 2-4 line poetic verse/hook concept if the user prompt mentions vocals, singing, story, or lyrics; otherwise empty string.',
+      description: 'Brief 2-4 line poetic verse/hook summary, cultural/lyrical meaning, and vocal cadence cue if the prompt refers to a real song, vocals, singing, story, or lyrics; otherwise empty string.',
+    },
+    isRealWorldSong: {
+      type: Type.BOOLEAN,
+      description: 'True if the prompt names or references an existing real-world song, film track, pop/rap/folk hit, anthem, or traditional chant; false for original instrumental prompts.',
+    },
+    matchedSongTitle: {
+      type: Type.STRING,
+      description: 'Verified official title of the matched real-world song (empty string if original).',
+    },
+    matchedArtist: {
+      type: Type.STRING,
+      description: 'Verified singer / composer / tradition of the matched song (empty string if original).',
+    },
+    songLanguage: {
+      type: Type.STRING,
+      description: 'Primary language of the song (e.g. Hindi, Punjabi, Gujarati, Bhojpuri, Telugu, Malayalam, Tamil, English, Spanish, Instrumental).',
+    },
+    arrangementAuthenticity: {
+      type: Type.STRING,
+      description: 'Exact production classification: "modern_song" for pop/hip-hop/trap/EDM/modern Bollywood/Punjabi/Tollywood/Western tracks, "traditional_folk" for folk/bhajan/dakla/garba/qawwali, or "classical" for Hindustani/Carnatic/Western classical.',
     },
   },
   required: [
@@ -327,6 +347,115 @@ async function startServer() {
     res.json({ ok: true, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  function isSongSearchCandidate(rawPrompt: string): boolean {
+    const t = rawPrompt.trim().toLowerCase();
+    if (!t) return false;
+    // Pure standalone solo studio drum/instrument keywords stay instant
+    const pureStandaloneInstr =
+      /^(?:solo\s+)?(?:dhol|damru|damaru|tabla|dholak|mridangam|pakhawaj|nagara|duff|ghatam|kanjira|manjira|khartal|djembe|darbuka|taiko|sitar|bansuri|veena|sarod|santoor|tanpura|shehnai|harmonium|piano|guitar|violin|cello|flute)(?:\s+(?:solo|only|drum|beat|rhythm|for\s+(?:deep\s+)?(?:and\s+)?mental\s+relaxation|meditation))?$/.test(
+        t
+      );
+    if (pureStandaloneInstr) return false;
+
+    const hasExplicitStudioSpec =
+      /\b\d{2,3}\s*bpm\b/.test(t) &&
+      /\b(dorian|lydian|phrygian|mixolydian|rhodes|sub808|reese|arpeggi|chord progression|synthwave|boom-?bap|lo-?fi|ambient)\b/.test(t) &&
+      !/\b(song|songs|track|by|of|singer|artist|movie|film|anthem|dakla|lyrics?)\b/.test(t);
+    if (hasExplicitStudioSpec) return false;
+
+    return true;
+  }
+
+  async function fetchPublicTrackHints(query: string): Promise<string> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1800);
+    try {
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=5`;
+      const resp = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { 'User-Agent': 'TonewrightStudio/1.0' },
+      });
+      if (!resp.ok) return '';
+      const data = (await resp.json()) as {
+        results?: Array<{
+          trackName?: string;
+          artistName?: string;
+          collectionName?: string;
+          primaryGenreName?: string;
+          releaseDate?: string;
+          country?: string;
+        }>;
+      };
+      const rows = (data.results || []).slice(0, 4);
+      if (!rows.length) return '';
+      return rows
+        .map(
+          (r, i) =>
+            `${i + 1}. "${r.trackName || ''}" by ${r.artistName || 'Unknown'} | Album: ${r.collectionName || ''} | Genre: ${r.primaryGenreName || ''} | Year: ${(r.releaseDate || '').slice(0, 4)}`
+        )
+        .join('\n');
+    } catch {
+      return '';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function researchSongWithGoogleSearch(
+    ai: GoogleGenAI,
+    prompt: string,
+    catalogHints: string
+  ): Promise<{
+    researchSummary: string;
+    sources: { title: string; url: string }[];
+  }> {
+    try {
+      const researchPrompt = `The user entered this music/song request (note: the user may have spelled artist or song names phonetically or with typos—for example "honey sighn" = Yo Yo Honey Singh, "randhava" = Guru Randhawa, "siarra" = Sirra / Siarra, "dakla" = Gujarati Navratri Dakla chant/rhythm):
+Query: """${prompt.slice(0, 500)}"""
+${catalogHints ? `\nMusic catalog candidates found:\n${catalogHints}\n` : ''}
+Use Google Search to verify whether this refers to a real-world song, singer, film track, or regional traditional/folk piece (in ANY language: Punjabi, Hindi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, Bengali, English, Spanish, Korean, etc.).
+
+Provide a concise, deeply accurate musical breakdown covering:
+1. IDENTIFY SONG: Exact official Title, Artist/Singer, Language, and whether it is a "modern_song", "traditional_folk", or "classical" work. (If it is purely an original style description with no real song, state "ORIGINAL_STYLE_PROMPT".)
+2. TEMPO & KEY: Verified real-world BPM, Time Signature (4/4, 3/4, or 6/8), Musical Key & Scale/Raga (e.g., D minor, Eb major, G# minor, Raga Bhairav).
+3. LYRICS & EMOTION: Summarize the iconic hook theme/lyrics mood and vocal rhythm/cadence (do NOT paste full copyrighted lyric sheets—just the hook theme, phrasing feel, and rhythmic syllable timing).
+4. SOUND & GROOVE: Describe the exact signature instruments, bassline style, chord texture, and drum groove of the original recording (e.g., 808 urban Punjabi pop groove vs tropical dancehall house pluck+Rhodes vs 60s doo-wop piano vs Gujarati Navratri dakla hourglass drum + manjira + shehnai).
+5. EXACT CHORDS (per bar): Write 4 to 8 bar-by-bar chord symbols matching the actual song (e.g. Bar 0: Dm, Bar 1: Bb, Bar 2: C, Bar 3: Am).
+6. EXACT MELODY NOTES (pitch-by-pitch): Transcribe the actual recognizable vocal/hook melody across 8 to 16 bars at 16 steps/bar using scientific pitch notation (e.g., step 0: D4 (4 steps), step 4: F4 (2 steps), step 6: G4 (2 steps)...) for the main hook & verse contour so a synthesizer reproduces the true tune accurately.`;
+
+      const searchResp = await withGeminiRetry(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: researchPrompt,
+            config: {
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            },
+          }),
+        0,
+        24000
+      );
+
+      const text = (searchResp.text ?? '').trim();
+      const rawChunks = searchResp.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const seenUrls = new Set<string>();
+      const sources: { title: string; url: string }[] = [];
+      for (const ch of rawChunks) {
+        const uri = ch?.web?.uri;
+        const title = ch?.web?.title;
+        if (uri && !seenUrls.has(uri)) {
+          seenUrls.add(uri);
+          sources.push({ title: String(title || uri).slice(0, 90), url: uri });
+          if (sources.length >= 5) break;
+        }
+      }
+      return { researchSummary: text, sources };
+    } catch {
+      return { researchSummary: '', sources: [] };
+    }
+  }
+
   app.post('/api/compose-plan', async (req, res) => {
     try {
       const prompt = String(req.body?.prompt ?? '').trim();
@@ -338,35 +467,68 @@ async function startServer() {
       }
 
       if (!process.env.GEMINI_API_KEY) {
-        res.json({ plan: null, fallback: true, warning: '' });
+        res.json({
+          plan: null,
+          fallback: true,
+          warning: 'Web song search & AI Producer require GEMINI_API_KEY in Settings > Secrets; composed with the studio engine.',
+        });
         return;
       }
 
       const ai = getAiClient();
-      const modeInstruction = mixModern
-        ? 'ARRANGEMENT MODE: MIX MODERN — Keep the user’s exact featured instrument(s)/scale/motif authentic, and blend tasteful modern studio drums, warm bass, and harmonic backing around it.'
-        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Strictly match ONLY the requested acoustic/cultural instruments and percussion. NEVER add unrequested synth bass, pop chords, electronic pads, or modern drum beats onto solo, meditation/relaxation, or cultural prompts (e.g., for "sitar for deep and mental relaxation" use sitar + gentle tanpura drone only and drums: false; for "shivji damru" use damru + optional subtle shrutibox/tanpura drone with bass/chords/lead muted via sectionOverrides).';
+      let songResearch = '';
+      let sources: { title: string; url: string }[] = [];
 
-      const systemInstruction = `You are the Master Music Producer & Orchestrator for Tonewright, an interactive multi-track Web Audio studio.
-Your highest priority is 100% PROMPT FIDELITY—whatever song, theme, instrument, or atmosphere the user writes MUST be reproduced authentically and cleanly.
+      if (isSongSearchCandidate(prompt)) {
+        const catalogHints = await fetchPublicTrackHints(prompt);
+        const grounded = await researchSongWithGoogleSearch(ai, prompt, catalogHints);
+        songResearch = [
+          grounded.researchSummary,
+          catalogHints && !grounded.researchSummary ? `Catalog matches:\n${catalogHints}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        sources = grounded.sources;
+      }
+
+      const modeInstruction = mixModern
+        ? 'ARRANGEMENT MODE: MIX MODERN — Keep the user’s exact featured instrument(s)/song melody/scale/motif authentic, and blend tasteful modern studio drums, warm bass, and harmonic backing around it.'
+        : 'ARRANGEMENT MODE: ORIGINAL ONLY (PURE AUTHENTIC) — Match the true sound of the request:\n   * If it is a REAL-WORLD MODERN SONG (Punjabi/Hindi/Telugu/Malayalam/Bhojpuri/English pop, rap, hip-hop, tropical house, R&B, film dance track like Blue Eyes, Brown Rang, Fine Shyt, Sirra, Passionfruit, Baby), use its REAL modern studio production (`arrangementAuthenticity: "modern_song"`, real pop/trap/house/boombap genre, 808/synth/piano/guitar patches, modern beat)—NEVER force Sitar/Tanpura/Tabla onto a modern pop/rap track!\n   * If it is a TRADITIONAL FOLK / DEVOTIONAL / CLASSICAL / SOLO CULTURAL DRUM piece (e.g. Gujarati "dakla", "dhol", "damru", "tabla", "bhajan", "raga yaman", "sitar relaxation"), keep it 100% pure cultural/acoustic (`arrangementAuthenticity: "traditional_folk"` or `"classical"`) with zero unrequested Western EDM synths.';
+
+      const systemInstruction = `You are the Master Music Producer & Transcriber for Tonewright, an interactive multi-track Web Audio studio.
+Your highest priority is 100% SONG & PROMPT FIDELITY—whatever real song, singer, language, folk tradition, instrument, or atmosphere the user writes MUST be reproduced authentically.
 ${modeInstruction}
 
 Strict fidelity rules:
-1. RECOGNIZABLE / NAMED REAL SONGS, ANTHEMS, FOLK & CLASSICAL PIECES:
-   - Whenever the prompt names a real recognizable piece (e.g., "Indian national anthem" / "Jana Gana Mana", "Vande Mataram", "Fur Elise", "Ode to Joy", "Happy Birthday", a famous anthem, hymn, nursery rhyme, or theme), you MUST transcribe its authentic real-world melody into \`exactMelody\` (step, scientific note like "C4"/"F#4", durSteps, vel across 8-16 bars, 16 steps/bar) and authentic bar harmony into \`exactChords\`!
-   - Example for Indian National Anthem (Jana Gana Mana): key C, scale major, genre classical or cinematic, bpm ~88, lead: brass or strings or piano, chords: strings or piano, drums: subtle cinema orchestral roll (never a pop/EDM beat!), warmth <= 18, and write the exact melody notes starting C4 D4 E4 E4 E4 E4 E4 E4 E4 D4 E4 F4 ... E4 E4 E4 D4 D4 D4 B3 D4 C4 ... C4 G4 G4 G4 G4 G4 G4 G4 F4 G4 A4 ... etc.
-2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "damru", "shivji damru", "tabla solo", "solo violin", "sitar relaxation"):
-   - If the user asks for "damru" (Shiva hourglass drum), set \`kit: "damru"\`, \`drums: true\`, write an authentic rapid twisting pellet-rebound \`customDrumPattern\`, and mute unrelated chords/bass/lead via \`sectionOverrides\`.
-   - Handle all Indian drums (\`damru\`, \`tabla\`, \`pakhawaj\`, \`mridangam\`, \`dholak\`, \`dhol\`, \`nagara\`, \`duff\`, \`ghatam\`, \`kanjira\`, \`manjira\`, \`khartal\`) and global percussion (\`djembe\`, \`darbuka\`, \`latin\`, \`gamelan\`, \`timpani\`, \`taiko\`) faithfully!
-3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind", or "clean" -> "none").
-4. GLOBAL & INDIAN INSTRUMENTS MAPPED DIRECTLY: Assign every mentioned instrument directly to its matching acoustic patch (\`acousticguitar\`, \`electricguitar\`, \`nylon\`, \`ukulele\`, \`banjo\`, \`harpsichord\`, \`pipeorgan\`, \`accordion\`, \`oud\`, \`kora\`, \`guzheng\`, \`pipa\`, \`folkpluck\`, \`violin\`, \`cello\`, \`erhu\`, \`trumpet\`, \`frenchhorn\`, \`clarinet\`, \`oboe\`, \`panflute\`, \`bagpipes\`, \`didgeridoo\`, \`marimba\`, \`vibraphone\`, \`handpan\`, \`singingbowl\`, \`sitar\`, \`sarod\`, \`veena\`, \`rudraveena\`, \`santoor\`, \`swarmandal\`, \`tanpura\`, \`bansuri\`, \`shehnai\`, \`nadaswaram\`, \`pungi\`, \`shankh\`, \`sarangi\`, \`dilruba\`, \`harmonium\`, \`shrutibox\`, \`jaltarang\`, \`morsing\`, \`ghanta\`, \`mandolin\`).
-5. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 28—never muddy/distorted) and \`brightness\` between 60 and 86 so instruments sound crisp, pure, and acoustic.
-6. Song length target is ${bars} bars.`;
+1. REAL-WORLD SONGS IN ANY LANGUAGE (Hindi, Punjabi, Gujarati, Bhojpuri/Bihari, Telugu, Malayalam, Tamil, Marathi, English, Spanish, Korean, etc.):
+   - When the Web Search Research identifies a real-world song (even with typos in artist or title like "honey sighn blue eyes", "fine shyt of guru randhava", "siarra", "brown rang", "baby", "passionfruit", "dakla"), set \`isRealWorldSong: true\`, fill \`matchedSongTitle\`, \`matchedArtist\`, \`songLanguage\`, and \`arrangementAuthenticity\`.
+   - Use the song's REAL BPM, Time Signature, Musical Key, Scale/Raga, and Instrument Palette!
+   - MUST transcribe the song's actual recognizable vocal/hook melody pitch-by-pitch into \`exactMelody\` (24 to 96 notes spanning 8-16 bars at 16 steps/bar, exact scientific pitch names like "D4", "F#4", "Bb3", "Eb5", accurate \`step\` timing, \`durSteps\`, \`vel\`) and bar-by-bar chords into \`exactChords\`!
+   - Also write \`verseLeadPhrase\` and \`chorusLeadPhrase\` matching the song's contour, plus \`customDrumPattern\`, \`bassPattern16\`, and \`chordPattern16\` tailored to that exact song's beat pocket!
+   - Summarize the song's hook theme, mood, and rhythmic lyric phrasing concisely in \`lyricConcept\`.
+2. SPECIFIC PERCUSSION OR SOLO INSTRUMENT FOCUS (e.g. "dhol", "damru", "tabla", "dholak", "nagara", "solo violin", "sitar relaxation"):
+   - If the user asks for ANY standalone drum such as "dhol", "tabla", "dholak", "nagara", or "damru" without naming melodic instruments, set \`kit\` to that drum (e.g. \`"dhol"\`), set \`drums: true\`, write an authentic idiomatic \`customDrumPattern\`, use an authentic festive/traditional BPM (e.g. 116 BPM for dhol, 104 BPM for damru), give a natural authentic title (like "Punjabi Dhol" or "Dhol Rhythm"—NEVER "Velvet..."!), and mute unrelated chords/bass/pad/arp/lead via \`sectionOverrides\`!
+   - For Gujarati "dakla": treat it as authentic Gujarati Navratri folk (\`genre: "hindustani"\`, \`kit: "damru"\` or \`"dhol"\`, energetic 4/4 or 6/8 folk percussion, \`shehnai\` / \`vocalhum\` traditional chant melody + \`exactMelody\`, \`arrangementAuthenticity: "traditional_folk"\`).
+3. EXPLICIT SPECS FIRST: Honor exact BPM ("112 BPM"), key & mode ("F# minor", "D dorian"), drumless requests ("no drums" or relaxation/meditation without drum keywords -> drums: false), and ambient texture ("rain", "vinyl", "ocean", "wind"). Set \`texture: "none"\` unless the user asks for rain, wind, ocean, or vinyl crackle (or a real lo-fi track genuinely calls for soft vinyl warmth).
+4. MIX CLARITY: Keep \`warmth\` cleanly low (8 to 28—never muddy/distorted) and \`brightness\` between 60 and 86 so instruments sound crisp and clear.
+5. Song length target is ${bars} bars.`;
+
+      const userContents = songResearch
+        ? `User Request:
+"""${prompt.slice(0, 4000)}"""
+
+Verified Web Search Song & Music Research (follow these real musical specs, BPM, key, chords, lyrics feel, instrumentation, and exact melody notes closely!):
+"""
+${songResearch.slice(0, 9000)}
+"""
+
+Compile the complete structured JSON arrangement for Tonewright now.`
+        : `Compose a faithful, expressive, richly musical multi-track arrangement for this prompt:\n"""${prompt.slice(0, 8000)}"""`;
 
       const response = await withGeminiRetry((attempt) =>
         ai.models.generateContent({
           model: 'gemini-4-hydrogen',
-          contents: `Compose a faithful, expressive, richly musical multi-track arrangement for this prompt:\n"""${prompt.slice(0, 8000)}"""`,
+          contents: userContents,
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
@@ -385,7 +547,7 @@ Strict fidelity rules:
       }
 
       const plan = JSON.parse(rawText);
-      res.json({ plan, model: 'gemini-4-hydrogen' });
+      res.json({ plan, sources, model: 'gemini-4-hydrogen' });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to generate composition plan.';
       if (/API_KEY|GEMINI_API_KEY|401|403/i.test(message)) {
@@ -616,8 +778,20 @@ Return strict JSON adhering to the schema. Ensure every patch ID matches the sch
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
